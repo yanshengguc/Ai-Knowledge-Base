@@ -1,0 +1,15 @@
+# 知识库列表读取的归属与取消
+
+知识库分页与分类候选使用两个独立读取通道。每次请求绑定完整认证上下文和取消信号；同通道新请求取代旧请求，分类刷新不会取消分页，搜索分页也不重复加载全用户分类。旧请求成功、失败或结束均不能覆盖当前结果、错误和加载状态；被替代或离页的请求不会再在共享错误层提示或跳登录。
+
+关键词和分类输入变化立即撤销旧分页读取，保留300毫秒合并、搜索词trim及page1语义。等待期间可以显示此前确认的数据，不能接纳旧在途响应。明确翻页、失败后重试、新建/删除成功触发的读取取消旧防抖计时器，避免较早输入稍后把显式翻页拉回第一页。清除两项筛选同一tick仍合并一次读取。
+
+认证通知会取消两个通道和防抖，清列表、total、分类选项与加载/错误状态，保留筛选输入，不自动请求。卸载与空token下所有读取入口均不发GET；真实新会话可通过既有搜索/筛选等明确动作恢复。只改变generation而未通知的认证变化也由完成时完整上下文检查拒绝；旧finally仅释放自己的通道，不能关闭新请求的忙碌状态。当前真实401仍由共享层清认证、提示和跳登录。
+
+当前分页失败仍显示失败态和明确GET重试；当前分类失败保留既有选项且不使列表失败，保持原共享错误提示。真实空库与筛选无结果的文案/操作不同。新建成功仍按既有协议清已确认草稿或保留后续草稿，并刷新当前筛选的第一页与分类；迟到旧分类快照不能覆盖确认后的新集合。没有重做POST/DELETE/导出协议，也没有自动重发写入。DELETE确认和在途写请求的生命周期未在此修复，仅其后续读取受新入口约束。
+
+逻辑专项：仓库根`node frontend/scripts/test-knowledge-list-lifecycle.mjs`，支持`KNOWLEDGE_LIST_LIFECYCLE_OUTPUT_DIR`及`KNOWLEDGE_LIST_LIFECYCLE_SOURCE_BEFORE`（包含List.vue和knowledge.ts的frontend原像目录）。编译真实List script/template、Vue、auth/request/knowledge API及Axios，只有视觉、传输、路由和本机存储使用测试边界。GET快照在请求到达时固定再延迟，不在释放时重新计算最新数据。主回归覆盖旧page错误、真实创建后categories旧快照回滚及原本已正确的旧page成功隔离；所有POST只在内存合成服务中发生。
+
+浏览器专项：`node scripts/verify-knowledge-list-lifecycle.cjs`，沿用`LEARNING_SMOKE_BASE_URL`、`PLAYWRIGHT_OUTPUT_DIR`、`PLAYWRIGHT_EXECUTABLE_PATH`和`NODE_PATH`。桌面1440和手机375真实输入、分类、分页、新建、菜单离页和退出；每个预期取消必须对应此前捕获的精确Request与ERR_ABORTED，未知/外域请求拒绝。独立预热context仅编译服务模块后关闭，受测context全新。
+
+原`verify-auth-session.cjs`浏览器A退出→B登录控制现在等待精确旧A分页Request的取消，不能继续等待已取消响应；它保留B身份/token/URL/零旧提示等全部断言。该浏览器控制只证明取消与新会话保留，不声称实际收到旧401。共享层对迟到认证结果的处理继续由真实auth逻辑专项验证。所有本机证据与失败日志留在本轮RUN，不能代替生产、已有数据库或本人资料验收。

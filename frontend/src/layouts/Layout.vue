@@ -2,10 +2,9 @@
   <el-container class="layout">
     <el-aside :width="isMobile ? '0px' : '200px'" class="aside">
       <div v-if="!isMobile" class="logo">
-        <el-icon class="logo-icon"><Collection /></el-icon>
-        <span>{{ t('app.name') }}</span>
+        <span class="brand-name">盐集</span><small>Distilled</small>
       </div>
-      <el-menu router :default-active="$route.path" class="menu">
+      <el-menu router :default-active="activeNavigation" class="menu">
         <el-menu-item index="/knowledge">
           <el-icon><Collection /></el-icon>
           <span>{{ t('nav.knowledge') }}</span>
@@ -17,6 +16,10 @@
         <el-menu-item index="/graph">
           <el-icon><DataAnalysis /></el-icon>
           <span>{{ t('nav.graph') }}</span>
+        </el-menu-item>
+        <el-menu-item index="/review">
+          <el-icon><Clock /></el-icon>
+          <span>{{ t('nav.review') }}</span>
         </el-menu-item>
         <el-menu-item index="/chat">
           <el-icon><ChatDotRound /></el-icon>
@@ -43,11 +46,12 @@
         >
           <el-icon><Expand /></el-icon>
         </el-button>
+        <span v-if="isMobile" class="mobile-brand">盐集</span>
         <div class="header-right">
-          <span class="username">{{ userStore.username || t('nav.user') }}</span>
+          <AppearanceMenu />
           <el-dropdown @command="onLang">
-            <el-button text circle :aria-label="t('nav.switchLanguage')">
-              <el-icon><Operation /></el-icon>
+            <el-button class="lang-trigger" text :aria-label="t('nav.switchLanguage')">
+              <span class="lang-badge" aria-hidden="true">{{ locale === 'zh' ? '中' : 'EN' }}</span>
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
@@ -57,8 +61,9 @@
             </template>
           </el-dropdown>
           <el-dropdown @command="onCommand">
-            <el-button text circle :aria-label="t('nav.accountMenu')">
-              <el-icon><ArrowDown /></el-icon>
+            <el-button class="account-trigger" text :aria-label="t('nav.accountMenu')">
+              <span class="username">{{ userStore.username || t('nav.user') }}</span>
+              <el-icon class="account-arrow" aria-hidden="true"><ArrowDown /></el-icon>
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
@@ -78,10 +83,9 @@
         :aria-label="t('nav.mobileMenu')"
       >
         <div class="logo">
-          <el-icon class="logo-icon"><Collection /></el-icon>
-          <span>{{ t('app.name') }}</span>
+          <span class="brand-name">盐集</span><small>Distilled</small>
         </div>
-        <el-menu router :default-active="$route.path" @select="mobileMenuVisible = false">
+        <el-menu router :default-active="activeNavigation" @select="mobileMenuVisible = false">
         <el-menu-item index="/knowledge">
           <el-icon><Collection /></el-icon>
           <span>{{ t('nav.knowledge') }}</span>
@@ -93,6 +97,10 @@
         <el-menu-item index="/graph">
           <el-icon><DataAnalysis /></el-icon>
           <span>{{ t('nav.graph') }}</span>
+        </el-menu-item>
+        <el-menu-item index="/review">
+          <el-icon><Clock /></el-icon>
+          <span>{{ t('nav.review') }}</span>
         </el-menu-item>
         <el-menu-item index="/chat">
           <el-icon><ChatDotRound /></el-icon>
@@ -113,19 +121,25 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
-import { ArrowDown, ChatDotRound, Collection, DataAnalysis, Expand, Operation, Setting, Share } from '@element-plus/icons-vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { ArrowDown, ChatDotRound, Clock, Collection, DataAnalysis, Expand, Setting, Share } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
+import { useChatStore } from '@/stores/chat'
+import { getAuthContext, isAuthContextCurrent } from '@/utils/auth'
 import { useI18n } from 'vue-i18n'
 import { setLocale } from '@/i18n'
+import AppearanceMenu from '@/components/AppearanceMenu.vue'
 
 const router = useRouter()
+const route = useRoute()
+const activeNavigation = computed(() => route.path.startsWith('/knowledge/') ? '/knowledge' : route.path)
 const userStore = useUserStore()
 const { t, locale } = useI18n()
 
 const isMobile = ref(window.innerWidth <= 768)
 const mobileMenuVisible = ref(false)
+let alive = true
 
 function onResize() {
   isMobile.value = window.innerWidth <= 768
@@ -137,10 +151,17 @@ onMounted(() => {
   // 刷新页面后 pinia 状态会重置,需重新拉取以决定管理端入口是否显示
   userStore.ensureProfile()
 })
-onBeforeUnmount(() => window.removeEventListener('resize', onResize))
+onBeforeUnmount(() => { alive = false; window.removeEventListener('resize', onResize) })
 
-function onCommand(cmd: string) {
+async function onCommand(cmd: string) {
   if (cmd === 'logout') {
+    const context = getAuthContext()
+    const current = () => alive && isAuthContextCurrent(context)
+    const chatStore = useChatStore()
+    try { await chatStore.stop() }
+    catch { if (current()) ElMessage.error('后端停止未确认,请重试停止后退出'); return }
+    if (!current()) return
+    chatStore.messages = []
     userStore.logout()
     ElMessage.success(t('auth.logoutSuccess'))
     router.push('/login')
@@ -201,9 +222,55 @@ function onLang(lang: 'zh' | 'en') {
   }
 
   .username {
-    color: $color-text-secondary;
+    color: $color-text;
     font-size: $font-size-sm;
+    font-weight: 500;
+    max-width: 160px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding-inline: 0;
   }
+}
+
+.account-trigger {
+  min-height: 44px;
+  padding: 0 10px;
+  border-radius: 6px;
+
+  :deep(> span) {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+  }
+}
+
+.account-arrow {
+  font-size: 12px;
+  color: $color-text-secondary;
+  flex-shrink: 0;
+}
+
+.lang-trigger {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 8px;
+}
+
+.lang-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid $color-border;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: $color-text;
+  background: $color-bg;
 }
 
 .main {
@@ -214,5 +281,28 @@ function onLang(lang: 'zh' | 'en') {
   font-weight: 600;
   color: $color-primary;
   background: $color-primary-light;
+}
+
+.logo { display: flex; align-items: baseline; gap: 8px; padding: 20px; color: $color-primary; }
+.logo .brand-name { font-size: 20px; font-weight: 700; letter-spacing: 0.06em; }
+.logo small { font-size: 11px; font-weight: 500; letter-spacing: 0.08em; text-transform: uppercase; color: $color-text-secondary; }
+.aside .logo { padding: 18px 20px 16px; border-bottom: 1px solid var(--app-border-light); margin-bottom: 10px; align-items: baseline; }
+.aside { background: $color-muted; }
+.aside :deep(.el-menu) { background: transparent; }
+.aside :deep(.el-menu-item) { height: 44px; line-height: 44px; margin: 4px 10px; padding-left: 14px !important; border-radius: 6px; transition: background-color 180ms ease, color 180ms ease; }
+.aside :deep(.el-menu-item.is-active) { background: $color-primary-light; color: $color-primary; font-weight: 600; box-shadow: inset 3px 0 0 $color-primary; }
+.header { min-width: 0; height: 60px; }
+.header .header-right { margin-left: auto; }
+.header .el-button { min-width: 44px; min-height: 44px; }
+.mobile-brand { color: $color-primary; font-size: 20px; font-weight: 650; margin-left: 8px; }
+.main { padding: 24px; min-width: 0; }
+@media (max-width: 768px) {
+  .header { height: 54px; padding: 0 8px; }
+  .mobile-brand { font-size: 18px; margin-left: 2px; }
+  .header .header-right { gap: 2px; }
+  .header .lang-trigger { padding: 0 4px; }
+  .header .account-trigger { padding: 0 6px; }
+  .header .username { max-width: 72px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+  .main { padding: 14px 12px; }
 }
 </style>

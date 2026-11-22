@@ -14,8 +14,8 @@ import type {
 // 知识列表用 GET /knowledge(getKnowledgeList2,Tree.vue 建树与 SaveAsNoteDialog 存笔记下拉使用)
 // 注意:POST /knowledge 是"新增知识"接口,曾有一个误传 {action:'list'} 的死代码函数
 // 会把 list 请求当成新增知识(已删除,防止误用写脏数据)
-export function getKnowledgeList2() {
-  return request.get<unknown, Result<KnowledgeVO[]>>('/knowledge')
+export function getKnowledgeList2(signal?: AbortSignal) {
+  return request.get<unknown, Result<KnowledgeVO[]>>('/knowledge', { signal })
 }
 
 /** B-104 服务端分页:关键词/分类过滤下沉服务端;size 上限 50(默认 10) */
@@ -24,17 +24,17 @@ export function getKnowledgePage(params: {
   size: number
   keyword?: string
   category?: string
-}) {
-  return request.get<unknown, Result<KnowledgePageVO>>('/knowledge/page', { params })
+}, signal?: AbortSignal) {
+  return request.get<unknown, Result<KnowledgePageVO>>('/knowledge/page', { params, signal })
 }
 
 /** B-130 分类下拉候选:当前用户去重非空分类(替代为生成选项而拉取全量知识的口径) */
-export function getKnowledgeCategories() {
-  return request.get<unknown, Result<string[]>>('/knowledge/categories')
+export function getKnowledgeCategories(signal?: AbortSignal) {
+  return request.get<unknown, Result<string[]>>('/knowledge/categories', { signal })
 }
 
-export function getKnowledgeDetail(id: number) {
-  return request.get<unknown, Result<KnowledgeDetailVO>>(`/knowledge/${id}`)
+export function getKnowledgeDetail(id: number, signal?: AbortSignal) {
+  return request.get<unknown, Result<KnowledgeDetailVO>>(`/knowledge/${id}`, { signal })
 }
 
 export function addKnowledge(data: KnowledgeDTO) {
@@ -74,17 +74,17 @@ export function getFileById(id: number) {
 }
 
 /** B-112 在线预览:md 文本类返回 content;pdf/docx content=null */
-export function getFileContent(id: number) {
-  return request.get<unknown, Result<FileContentVO>>(`/file/${id}/content`)
+export function getFileContent(id: number, signal?: AbortSignal) {
+  return request.get<unknown, Result<FileContentVO>>(`/file/${id}/content`, { signal })
 }
 
 /** B-110 知识定位:用选中文本复用 RAG 检索,返回命中片段(未命中为 []) */
-export function locateChunks(query: string, topK?: number) {
-  return request.post<unknown, Result<ChunkHitVO[]>>('/retrieval/locate', { query, topK })
+export function locateChunks(query: string, topK?: number, signal?: AbortSignal) {
+  return request.post<unknown, Result<ChunkHitVO[]>>('/retrieval/locate', { query, topK }, { signal })
 }
 
-export function getFileList(knowledgeId: number) {
-  return request.get<unknown, Result<FileVO[]>>(`/file/list/${knowledgeId}`)
+export function getFileList(knowledgeId: number, signal?: AbortSignal) {
+  return request.get<unknown, Result<FileVO[]>>(`/file/list/${knowledgeId}`, { signal })
 }
 
 export function deleteFile(id: number) {
@@ -97,4 +97,9 @@ export function createNote(
   data: { title: string; content: string; source?: string },
 ) {
   return request.post<unknown, Result>(`/knowledge/${knowledgeId}/note`, data)
+}
+
+/** Manual retry reuses stored chunks and performs embedding/upsert again. Never auto-repeat an uncertain POST. */
+export function retryFileIndex(id:number) {
+  return request.post<unknown,Result<FileVO>>(`/file/${id}/retry-index`)
 }

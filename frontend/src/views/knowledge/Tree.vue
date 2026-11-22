@@ -58,7 +58,9 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, ref, watch } from 'vue'
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { isCancel } from 'axios'
+import { getAuthContext, getToken, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
 import { Collection, Document, Refresh, WarningFilled } from '@element-plus/icons-vue'
@@ -107,8 +109,13 @@ function queryKnowledgeId(): number | null {
 }
 
 async function focusKnowledgeNode(nodes: TreeNode[] = rootNodes.value) {
+  const focus = ++focusSequence
+  const generation = treeGeneration
+  const context = getAuthContext()
   const knowledgeId = queryKnowledgeId()
-  if (knowledgeId == null || (!rootLoaded.value && nodes.length === 0)) return
+  const current = () => alive && loadEnabled && rootLoaded.value && generation === treeGeneration
+    && focus === focusSequence && isAuthContextCurrent(context) && knowledgeId === queryKnowledgeId()
+  if (knowledgeId == null || !current()) return
 
   const target = nodes.find((node) => node.knowledgeId === knowledgeId)
   if (!target) {
@@ -117,8 +124,10 @@ async function focusKnowledgeNode(nodes: TreeNode[] = rootNodes.value) {
   }
 
   await nextTick()
-  treeRef.value?.setCurrentKey(target.key, true)
-  treeRef.value?.getNode(target.key)?.expand()
+  if (!current()) return
+  const tree = treeRef.value
+  tree?.setCurrentKey(target.key, true)
+  if (current() && tree === treeRef.value) tree?.getNode(target.key)?.expand()
 }
 
 watch(() => route.query.knowledgeId, () => {
@@ -130,12 +139,64 @@ const treeProps = {
   isLeaf: (data: TreeNode) => data.isLeaf === true,
 }
 
-/** 懒加载:根层=知识条目;展开=该条目下的文件(复用现有接口,零后端改动) */
-async function loadNode(node: unknown, resolve: (data: TreeNode[]) => void) {
+interface TreeRequest {
+  generation: number
+  context: ReturnType<typeof getAuthContext>
+  controller: AbortController
+  reject?: () => void
+}
+let alive = true
+let loadEnabled = !!getToken()
+let treeGeneration = 0
+let focusSequence = 0
+const pending = new Set<TreeRequest>()
+
+function currentRequest(operation: TreeRequest) {
+  return alive && loadEnabled && operation.generation === treeGeneration && pending.has(operation)
+    && !operation.controller.signal.aborted && isAuthContextCurrent(operation.context)
+}
+
+function invalidateTree() {
+  treeGeneration += 1
+  focusSequence += 1
+  for (const operation of pending) {
+    operation.controller.abort()
+    operation.reject?.()
+  }
+  pending.clear()
+  rootNodes.value = []
+  rootLoaded.value = false
+}
+
+const unsubscribeAuth = onAuthChange((context) => {
+  if (!alive) return
+  loadEnabled = !!context.token
+  invalidateTree()
+  treeKey.value += 1
+})
+onBeforeUnmount(() => {
+  alive = false
+  loadEnabled = false
+  invalidateTree()
+  unsubscribeAuth()
+})
+
+/** 懒加载:每棵树拥有其根与各节点请求;兄弟节点可独立并发。 */
+async function loadNode(node: unknown, resolve: (data: TreeNode[]) => void, reject?: () => void) {
   const n = node as { level: number; data?: TreeNode }
+  if (!alive) { reject?.(); return }
+  // Auth invalidation remounts an empty tree without authorizing an automatic GET.
+  if (!loadEnabled) {
+    if (n.level === 0) resolve([])
+    else reject?.()
+    return
+  }
+  const operation: TreeRequest = { generation: treeGeneration, context: getAuthContext(), controller: new AbortController(), reject }
+  pending.add(operation)
   try {
     if (n.level === 0) {
-      const res = await getKnowledgeList2()
+      const res = await getKnowledgeList2(operation.controller.signal)
+      if (!currentRequest(operation)) { reject?.(); return }
       const list = (res.data || []) as KnowledgeVO[]
       const nodes = list.map((k) => ({
         key: `k-${k.id}`,
@@ -146,25 +207,26 @@ async function loadNode(node: unknown, resolve: (data: TreeNode[]) => void) {
       rootNodes.value = nodes
       rootLoaded.value = true
       resolve(nodes)
-      void focusKnowledgeNode(nodes)
+      if (currentRequest(operation)) void focusKnowledgeNode(nodes)
     } else if (n.data?.type === 'knowledge' && n.data.knowledgeId != null) {
-      const res = await getFileList(n.data.knowledgeId)
+      const knowledgeId = n.data.knowledgeId
+      const res = await getFileList(knowledgeId, operation.controller.signal)
+      if (!currentRequest(operation)) { reject?.(); return }
       const files = (res.data || []) as FileVO[]
-      resolve(
-        files.map((f) => ({
-          key: `f-${f.id}`,
-          label: f.fileName || `#${f.id}`,
-          type: 'file' as const,
-          knowledgeId: n.data?.knowledgeId,
-          fileId: f.id,
-          status: f.status,
-          isLeaf: true,
-        })),
-      )
-    } else {
+      resolve(files.map((f) => ({
+        key: `f-${f.id}`,
+        label: f.fileName || `#${f.id}`,
+        type: 'file' as const,
+        knowledgeId,
+        fileId: f.id,
+        status: f.status,
+        isLeaf: true,
+      })))
+    } else if (currentRequest(operation)) {
       resolve([])
     }
-  } catch {
+  } catch (error) {
+    if (!currentRequest(operation) || isCancel(error)) { reject?.(); return }
     const errorKey = n.level === 0
       ? 'tree-load-error'
       : `file-list-load-error-${n.data?.knowledgeId ?? 'unknown'}`
@@ -176,12 +238,14 @@ async function loadNode(node: unknown, resolve: (data: TreeNode[]) => void) {
       retryKnowledgeId: n.data?.knowledgeId,
       isLeaf: true,
     }])
+  } finally {
+    pending.delete(operation)
   }
 }
 
 function refreshTree() {
-  rootNodes.value = []
-  rootLoaded.value = false
+  invalidateTree()
+  loadEnabled = !!getToken()
   treeKey.value += 1
 }
 
@@ -245,6 +309,8 @@ function onNodeClick(data: TreeNode) {
   align-items: flex-start;
   justify-content: space-between;
   gap: $space-4;
+  padding-bottom: $space-4;
+  border-bottom: 1px solid var(--app-border-light);
   margin-bottom: $space-4;
 
   .tree-heading {
@@ -253,7 +319,10 @@ function onNodeClick(data: TreeNode) {
 
   .tree-title {
     margin: 0;
-    font-size: $font-size-lg;
+    font-family: $font-family-display;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
     line-height: 1.35;
   }
 
@@ -268,6 +337,9 @@ function onNodeClick(data: TreeNode) {
 
 .tree-card {
   min-height: 360px;
+  border: 1px solid var(--app-border-light);
+  border-radius: $radius-md;
+  box-shadow: $shadow-card;
 
   :deep(.el-card__body) {
     min-height: 360px;
@@ -280,9 +352,9 @@ function onNodeClick(data: TreeNode) {
     justify-content: space-between;
     gap: $space-3;
     min-height: 36px;
-    margin-bottom: $space-2;
-    padding-bottom: $space-2;
-    border-bottom: 1px solid $color-border;
+    margin-bottom: $space-3;
+    padding-bottom: $space-3;
+    border-bottom: 1px solid var(--app-border-light);
 
     .tree-hint {
       min-width: 0;
@@ -302,6 +374,8 @@ function onNodeClick(data: TreeNode) {
   :deep(.el-tree-node__content) {
     width: 100%;
     height: 36px;
+    border-radius: 5px;
+    transition: background-color $transition-fast;
   }
 }
 

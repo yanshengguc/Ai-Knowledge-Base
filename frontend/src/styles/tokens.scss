@@ -1,34 +1,35 @@
-// ===== 设计变量(定稿 v2 · 依据 UI UX Pro Max 设计系统) =====
+// ===== 暖纸色学习界面：阅读与作答共享的视觉变量 =====
 // 风格:Minimalism & Swiss Style(极简瑞士风:留白/高对比/网格/sans-serif)
 // 规范:AI knowledge base 学习工具 · 浅色为主
 
 // ── 颜色(UI UX Pro Max:Knowledge blue + accepted green + reputation gold) ──
-$color-primary: #2563EB; // 主色(品牌蓝)
-$color-on-primary: #FFFFFF;
-$color-primary-light: #E8F0FE; // 主色浅底(选中/标签/渐变)
-$color-secondary: #0891B2; // 辅助(青)
-$color-accent: #D97706; // 强调/CTA(琥珀金)
-$color-success: #16A34A; // 成功(文件处理完成)
-$color-warning: #F5A623; // 警告(处理中)
-$color-danger: #DC2626; // 危险(删除/错误)
-$color-bg: #F8FAFC; // 页面背景
-$color-bg-card: #FFFFFF; // 卡片背景
-$color-text: #0F172A; // 主文字(foreground)
-$color-text-secondary: #475569; // 次要文字(muted-foreground)
-$color-text-muted: #94A3B8; // 弱化文字(占位/时间)
-$color-border: #E4ECFC; // 分割线/边框
-$color-muted: #F1F5F9; // 弱化底色(输入框/hover)
-$color-hover: #F1F5F9; // 悬停底色
+$color-primary: var(--app-color-primary, #314b73); // 主色(品牌蓝)
+$color-on-primary: var(--app-color-on-primary, #FFFFFF);
+$color-primary-light: var(--app-color-primary-light, #e3e8ea); // 主色浅底(选中/标签/渐变)
+$color-secondary: var(--app-color-secondary, #38666e); // 辅助(青)
+$color-accent: var(--app-color-accent, #875b1a); // 强调/CTA(琥珀金)
+$color-success: var(--app-color-success, #34714b); // 成功(文件处理完成)
+$color-warning: var(--app-color-warning, #87621f); // 警告(处理中)
+$color-danger: var(--app-color-danger, #a13930); // 危险(删除/错误)
+$color-bg: var(--app-color-bg, #f5f3ee); // 页面背景
+$color-bg-card: var(--app-color-bg-card, #fcfbf7); // 卡片背景
+$color-text: var(--app-color-text, #202925); // 主文字(foreground)
+$color-text-secondary: var(--app-color-text-secondary, #536059); // 次要文字(muted-foreground)
+$color-text-muted: var(--app-color-text-muted, #637069); // 弱化文字(占位/时间)
+$color-border: var(--app-color-border, #c9cfc7); // 分割线/边框
+$color-muted: var(--app-color-muted, #efeee8); // 弱化底色(输入框/hover)
+$color-hover: var(--app-color-hover, #efeee8); // 悬停底色
 
 // ── 圆角/阴影(UI UX Pro Max:sharp shadows if any + subtle hover) ──
 $radius-sm: 6px;
 $radius-md: 10px;
 $radius-lg: 16px;
-$shadow-card: 0 1px 3px rgba(15, 23, 42, 0.06);
-$shadow-pop: 0 4px 16px rgba(15, 23, 42, 0.12);
+$shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.04);
+$shadow-pop: 0 6px 20px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
 
 // ── 字体(中英混排:系统栈为主,英文/数字可用 Fira Sans) ──
 $font-family-mono: 'SF Mono', 'JetBrains Mono', Consolas, 'Courier New', monospace;
+$font-family-display: 'Segoe UI Variable Display', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
 $font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC',
   'Microsoft YaHei', sans-serif;
 $font-size-xs: 12px;

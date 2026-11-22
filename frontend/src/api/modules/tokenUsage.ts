@@ -24,6 +24,6 @@ export interface TokenUsageSummary {
   trend: UsageTrendItem[]
 }
 
-export function getTokenUsageSummary() {
-  return request.get<unknown, Result<TokenUsageSummary>>('/token-usage/summary')
+export function getTokenUsageSummary(signal?: AbortSignal) {
+  return request.get<unknown, Result<TokenUsageSummary>>('/token-usage/summary', { signal })
 }

@@ -57,6 +57,8 @@ export interface FileVO {
   /** MIME 类型;笔记来源编码于此(text/markdown;source=ai-chat|manual) */
   fileType?: string
   updateTime?: string
+  indexRetryAllowed?: boolean
+  indexRetryReason?: string
 }
 
 /** B-112 文件在线预览:md 文本类返回 content;pdf/docx content=null(前端提示不支持) */

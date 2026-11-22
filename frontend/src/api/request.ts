@@ -1,5 +1,7 @@
-import axios from 'axios'
-import { getToken, clearToken } from '@/utils/auth'
+import axios, { CanceledError } from 'axios'
+import type { InternalAxiosRequestConfig } from 'axios'
+import { getAuthContext, isAuthContextCurrent, clearToken } from '@/utils/auth'
+import type { AuthContext } from '@/utils/auth'
 import type { Result } from '@/types/api'
 import router from '@/router'
 
@@ -9,22 +11,41 @@ const request = axios.create({
   baseURL: import.meta.env.VITE_API_BASE ?? '/api',
   timeout: 60000, // 聊天接口 LLM 生成可能较慢
 })
+const contexts = new WeakMap<InternalAxiosRequestConfig, AuthContext>()
+
+function rejectStale(config?: InternalAxiosRequestConfig) {
+  const context = config && contexts.get(config)
+  if (context && !isAuthContextCurrent(context)) throw new CanceledError('Authentication session changed', config)
+}
 
 request.interceptors.request.use((config) => {
-  const token = getToken()
+  const context = getAuthContext()
+  contexts.set(config, context)
+  const token = context.token
   if (token) {
     config.headers.Authorization = `Bearer ${token}`
   }
   return config
-})
+}, undefined, { synchronous: true })
 
 request.interceptors.response.use(
-  (response) => {
-    // 二进制下载(如导出)直接返回 blob,不走 Result 解包
+  async (response) => {
+    rejectStale(response.config)
+    let res = response.data as Result
+    // 下载也可能返回 JSON Result 错误；只按 MIME 判断，不解析 Markdown 正文。
     if (response.config.responseType === 'blob') {
-      return response.data as any
+      const mime = String(response.headers['content-type'] || response.data.type).split(';')[0].trim().toLowerCase()
+      if (mime !== 'application/json') return response.data as any
+      try {
+        res = JSON.parse(await (response.data as Blob).text())
+      } catch {
+        res = { code: 500, message: '请求失败', data: null }
+      }
+      // Blob.text is async: neither a departed view nor an old auth generation owns its result.
+      rejectStale(response.config)
+      if (response.config.signal?.aborted) throw new CanceledError('Export canceled', response.config)
+      if (!res || !res.code || res.code === 200) res = { code: 500, message: '请求失败', data: null }
     }
-    const res = response.data as Result
     // 业务错误(Result.code !== 200)
     if (res && res.code !== 200) {
       if (res.code === 401) {
@@ -38,6 +59,9 @@ request.interceptors.response.use(
     return res as any
   },
   (error) => {
+    if (axios.isCancel(error)) return Promise.reject(error)
+    // Transport errors without a bound config have no proven session ownership.
+    rejectStale(error.config ?? error.response?.config)
     const status = error.response?.status
     if (status === 401) {
       clearToken()

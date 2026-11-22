@@ -8,8 +8,8 @@ export interface UserProfile {
   admin: boolean
 }
 
-export function register(data: RegisterDTO) {
-  return request.post<unknown, Result>('/user/register', data)
+export function register(data: RegisterDTO, signal?: AbortSignal) {
+  return request.post<unknown, Result>('/user/register', data, { signal })
 }
 
 export function login(data: LoginDTO) {

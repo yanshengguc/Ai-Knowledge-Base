@@ -42,13 +42,14 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loading, View } from '@element-plus/icons-vue'
 import { locateChunks } from '@/api/modules/knowledge'
 import type { ChunkHitVO } from '@/types/api'
 import { splitByQuery, truncate } from '@/utils/highlight'
 import FilePreview from '@/views/knowledge/components/FilePreview.vue'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 
 /**
  * B-110 知识定位结果面板:
@@ -63,28 +64,71 @@ const loading = ref(false)
 const query = ref('')
 const hits = ref<ChunkHitVO[]>([])
 const previewRef = ref<InstanceType<typeof FilePreview> | null>(null)
+interface Lookup {
+  sequence: number
+  query: string
+  context: ReturnType<typeof getAuthContext>
+  controller: AbortController
+  completed: boolean
+}
+let alive = true
+let sequence = 0
+let activeLookup: Lookup | null = null
+
+function current(operation: Lookup) {
+  return alive && visible.value && activeLookup === operation && sequence === operation.sequence
+    && query.value === operation.query && !operation.controller.signal.aborted
+    && isAuthContextCurrent(operation.context)
+}
+
+function invalidate() {
+  sequence += 1
+  const old = activeLookup
+  activeLookup = null
+  old?.controller.abort()
+  loading.value = false
+  query.value = ''
+  hits.value = []
+}
+
+function close() {
+  if (visible.value) visible.value = false
+  else invalidate()
+}
+
+// Dialog closure must release this operation before another selection can query.
+watch(visible, value => { if (!value) invalidate() }, { flush: 'sync' })
+const unsubscribeAuth = onAuthChange(() => { if (alive) close() })
+onBeforeUnmount(() => { alive = false; unsubscribeAuth(); close() })
 
 async function locate(raw: string) {
   const q = raw.trim()
-  if (!q || loading.value) return
+  if (!alive || !q || loading.value) return
+  invalidate()
+  const operation: Lookup = { sequence: ++sequence, query: q, context: getAuthContext(), controller: new AbortController(), completed: false }
+  activeLookup = operation
   loading.value = true
   query.value = q
   hits.value = []
   visible.value = true
   try {
-    const res = await locateChunks(q)
+    const res = await locateChunks(q, undefined, operation.controller.signal)
+    if (!current(operation)) return
     const list = res.data || []
     if (!list.length) {
-      visible.value = false
+      close()
       ElMessage.warning(t('locate.notFound'))
       return
     }
     hits.value = list
+    operation.completed = true
   } catch {
     // 拦截器已提示
-    visible.value = false
+    if (current(operation)) close()
   } finally {
-    loading.value = false
+    // Login attempts can change the auth generation without a set/clear notification.
+    if (activeLookup === operation && !isAuthContextCurrent(operation.context)) close()
+    else if (current(operation)) loading.value = false
   }
 }
 
@@ -93,10 +137,12 @@ function segments(content: string) {
 }
 
 function viewOriginal(hit: ChunkHitVO) {
+  const operation = activeLookup
+  if (!operation || !current(operation) || loading.value || !operation.completed || !hits.value.includes(hit)) return
   previewRef.value?.open({
     id: hit.fileId,
     fileName: hit.fileName,
-    locate: { content: hit.content, query: query.value },
+    locate: { content: hit.content, query: operation.query },
   })
 }
 

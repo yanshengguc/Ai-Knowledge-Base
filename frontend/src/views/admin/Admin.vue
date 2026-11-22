@@ -126,8 +126,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { useRouter } from 'vue-router'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 import { Refresh, Search } from '@element-plus/icons-vue'
 import {
   deleteAdminUser,
@@ -142,6 +144,15 @@ import {
 import { useUserStore } from '@/stores/user'
 
 const { t } = useI18n()
+const router = useRouter()
+// The router authorized this session; a replacement account must enter via the guard again.
+const context = getAuthContext()
+let active = true
+const current = () => active && !!context.token && isAuthContextCurrent(context)
+let overviewRequest: AbortController | null = null
+let usersRequest: AbortController | null = null
+let refreshSequence = 0
+const ownedBoxes = new Set<symbol>()
 
 const loading = ref(false)
 const loadError = ref(false)
@@ -153,15 +164,17 @@ const total = ref(0)
 const page = ref(1)
 const size = 10
 const keyword = ref('')
+type UsersQuery = { page: number; size: number; keyword?: string }
+let appliedQuery: UsersQuery = { page: 1, size }
 const userStore = useUserStore()
 /** 当前登录用户 id:用于禁用"自己这一行"的写操作按钮 */
 const currentUserId = computed(() => userStore.id)
 
-const STATUS_LABELS: Record<string, { label: string; tag: 'success' | 'danger' | 'warning' | 'info' }> = {
-  SUCCESS: { label: 'SUCCESS', tag: 'success' },
-  FAILED: { label: 'FAILED', tag: 'danger' },
-  PROCESSING: { label: 'PROCESSING', tag: 'warning' },
-}
+const statusLabels = computed<Record<string, { label: string; tag: 'success' | 'danger' | 'warning' | 'info' }>>(() => ({
+  SUCCESS: { label: t('upload.success'), tag: 'success' },
+  FAILED: { label: t('upload.failed'), tag: 'danger' },
+  PROCESSING: { label: t('upload.processing'), tag: 'warning' },
+}))
 
 function formatNumber(value?: number) {
   return (value ?? 0).toLocaleString()
@@ -183,8 +196,8 @@ const statusList = computed(() => {
   const dist = overview.value?.fileStatus ?? {}
   return Object.keys(dist).map((key) => ({
     key,
-    label: STATUS_LABELS[key]?.label ?? key,
-    tag: STATUS_LABELS[key]?.tag ?? 'info',
+    label: statusLabels.value[key]?.label ?? key,
+    tag: statusLabels.value[key]?.tag ?? 'info',
     count: formatNumber(dist[key]),
   }))
 })
@@ -201,41 +214,82 @@ const tokenItems = computed(() => {
 })
 
 async function loadOverview() {
-  const res = await getAdminOverview()
-  overview.value = res.data
+  if (!current()) return
+  overviewRequest?.abort()
+  const request = new AbortController()
+  overviewRequest = request
+  const owns = () => current() && overviewRequest === request && !request.signal.aborted
+  try {
+    const res = await getAdminOverview(request.signal)
+    if (owns()) overview.value = res.data
+  } catch (error) {
+    if (owns()) throw error
+  } finally {
+    if (overviewRequest === request) overviewRequest = null
+  }
 }
 
-async function loadUsers() {
+async function loadUsers(query: UsersQuery = { page: page.value, size, keyword: keyword.value || undefined }) {
+  if (!current()) return
+  usersRequest?.abort()
+  const request = new AbortController()
+  usersRequest = request
+  query = { ...query }
+  appliedQuery = query
+  const owns = () => current() && usersRequest === request && !request.signal.aborted
   usersLoading.value = true
   try {
-    const res = await getAdminUsers({ page: page.value, size, keyword: keyword.value || undefined })
-    users.value = res.data?.list ?? []
-    total.value = res.data?.total ?? 0
+    while (owns()) {
+      const res = await getAdminUsers(query, request.signal)
+      if (!owns()) return
+      const serverTotal = res.data?.total ?? 0
+      const lastPage = Math.max(1, Math.ceil(serverTotal / query.size))
+      if (query.page > lastPage) {
+        query = { ...query, page: lastPage }
+        appliedQuery = query
+        page.value = lastPage
+        continue
+      }
+      users.value = res.data?.list ?? []
+      total.value = serverTotal
+      return
+    }
+  } catch (error) {
+    if (owns()) throw error
   } finally {
-    usersLoading.value = false
+    if (usersRequest === request) { usersRequest = null; usersLoading.value = false }
   }
 }
 
 async function loadAll() {
+  if (!current()) return
+  const refresh = ++refreshSequence
   loading.value = true
   loadError.value = false
   try {
     await Promise.all([loadOverview(), loadUsers()])
   } catch {
-    loadError.value = true
+    if (current() && refresh === refreshSequence) loadError.value = true
   } finally {
-    loading.value = false
+    if (current() && refresh === refreshSequence) loading.value = false
   }
 }
 
 function onSearch() {
   page.value = 1
-  loadUsers()
+  void loadUsers().catch(() => { /* 请求拦截器已提示 */ })
 }
 
 function onPageChange(next: number) {
+  if (next === page.value) return
   page.value = next
-  loadUsers()
+  void loadUsers().catch(() => { /* 请求拦截器已提示 */ })
+}
+
+async function withOwnedBox<T>(open: () => Promise<T>): Promise<T> {
+  const box = Symbol()
+  ownedBoxes.add(box)
+  try { return await open() } finally { ownedBoxes.delete(box) }
 }
 
 /** 自己这一行禁用写操作(后端亦会拒绝自我操作,此处仅做前端防误触) */
@@ -244,41 +298,47 @@ function isSelf(row: AdminUser) {
 }
 
 async function onChangeRole(row: AdminUser) {
+  if (!current() || isSelf(row)) return
   const nextRole: AdminRole = row.role === 'admin' ? 'user' : 'admin'
   const roleLabel = nextRole === 'admin' ? t('admin.roleAdmin') : t('admin.roleUser')
   try {
-    await ElMessageBox.confirm(
+    await withOwnedBox(() => ElMessageBox.confirm(
       t('admin.changeRoleConfirm', { name: row.username, role: roleLabel }),
       t('common.confirm'),
       { type: 'warning', confirmButtonText: t('common.confirm'), cancelButtonText: t('common.cancel') },
-    )
+    ))
   } catch {
     return
   }
+  if (!current()) return
   try {
     await updateAdminUserRole(row.id, nextRole)
+    if (!current()) return
     ElMessage.success(t('admin.roleUpdated'))
-    await loadUsers()
+    await loadUsers(appliedQuery)
   } catch {
     /* 请求拦截器已提示失败原因 */
   }
 }
 
 async function onResetPassword(row: AdminUser) {
+  if (!current() || isSelf(row)) return
   let value: string
   try {
-    const res = await ElMessageBox.prompt(t('admin.resetPasswordPrompt', { name: row.username }), t('common.confirm'), {
+    const res = await withOwnedBox(() => ElMessageBox.prompt(t('admin.resetPasswordPrompt', { name: row.username }), t('common.confirm'), {
       inputType: 'password',
       confirmButtonText: t('common.confirm'),
       cancelButtonText: t('common.cancel'),
       inputValidator: (v: string) => (v && v.trim() ? true : t('admin.resetPasswordRequired')),
-    })
+    }))
     value = res.value
   } catch {
     return
   }
+  if (!current()) return
   try {
     await resetAdminUserPassword(row.id, value.trim())
+    if (!current()) return
     ElMessage.success(t('admin.resetPasswordSuccess'))
   } catch {
     /* 请求拦截器已提示失败原因 */
@@ -286,51 +346,86 @@ async function onResetPassword(row: AdminUser) {
 }
 
 async function onDeleteUser(row: AdminUser) {
+  if (!current() || isSelf(row)) return
   try {
-    await ElMessageBox.confirm(t('admin.deleteUserConfirm', { name: row.username }), t('common.confirm'), {
+    await withOwnedBox(() => ElMessageBox.confirm(t('admin.deleteUserConfirm', { name: row.username }), t('common.confirm'), {
       type: 'warning',
       confirmButtonText: t('common.delete'),
       cancelButtonText: t('common.cancel'),
-    })
+    }))
   } catch {
     return
   }
+  if (!current()) return
   try {
     await deleteAdminUser(row.id)
+    if (!current()) return
     ElMessage.success(t('admin.userDeleted'))
-    await loadUsers()
+    await loadUsers(appliedQuery)
   } catch {
     /* 请求拦截器已提示失败原因 */
   }
 }
 
+function invalidate() {
+  active = false
+  refreshSequence += 1
+  overviewRequest?.abort()
+  usersRequest?.abort()
+  overview.value = null
+  users.value = []
+  total.value = 0
+  loading.value = false
+  usersLoading.value = false
+  loadError.value = false
+  if (ownedBoxes.size) { ownedBoxes.clear(); ElMessageBox.close() }
+}
+const unsubscribeAuth = onAuthChange(next => {
+  if (!active || !isAuthContextCurrent(next)) return
+  invalidate()
+  void router.push(next.token ? '/knowledge' : '/login')
+})
+onBeforeUnmount(() => { invalidate(); unsubscribeAuth() })
 onMounted(loadAll)
 </script>
 
 <style scoped lang="scss">
 @use '@/styles/tokens.scss' as *;
 
+.admin {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+
 .page-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding-bottom: $space-4;
+  border-bottom: 1px solid var(--app-border-light);
   margin-bottom: $space-4;
 
   h2 {
     margin: 0;
-    font-size: $font-size-lg;
+    font-family: $font-family-display;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
   }
 }
 
 .stat-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
   gap: $space-3;
   margin-bottom: $space-4;
 }
 
 .stat-card {
-  text-align: center;
+  text-align: left;
+  border: 1px solid var(--app-border-light);
+  border-radius: $radius-md;
+  box-shadow: $shadow-card;
 }
 
 .stat-label {
@@ -342,6 +437,7 @@ onMounted(loadAll)
   margin-top: $space-2;
   font-size: 24px;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
   color: $color-primary;
 }
 
@@ -349,10 +445,24 @@ onMounted(loadAll)
   margin-top: $space-1;
   font-size: $font-size-md;
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .panel {
   margin-bottom: $space-4;
+  border: 1px solid var(--app-border-light);
+  border-radius: $radius-md;
+  box-shadow: $shadow-card;
+
+  :deep(.el-card__header) {
+    font-weight: 600;
+    color: $color-text;
+    border-bottom-color: var(--app-border-light);
+  }
+
+  :deep(.el-card__body) {
+    overflow-x: auto;
+  }
 }
 
 .panel-header {
@@ -381,6 +491,7 @@ onMounted(loadAll)
 
 .status-count {
   font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 .token-row {
@@ -397,5 +508,15 @@ onMounted(loadAll)
 .pager {
   margin-top: $space-3;
   justify-content: flex-end;
+}
+
+@media (max-width: $bp-md) {
+  .panel-header {
+    flex-wrap: wrap;
+  }
+
+  .user-search {
+    width: 100%;
+  }
 }
 </style>

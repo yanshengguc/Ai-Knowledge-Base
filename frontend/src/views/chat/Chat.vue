@@ -173,7 +173,6 @@
           v-model="input"
           type="textarea"
           :rows="2"
-          :disabled="chatStore.sending"
           :placeholder="t('chat.placeholder')"
           @keydown.enter.exact.prevent="onSend"
         />
@@ -217,7 +216,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
 import {
   ArrowDown,
   Clock,
@@ -234,6 +233,7 @@ import {
 import { storeToRefs } from 'pinia'
 import { useChatStore, toolLabel } from '@/stores/chat'
 import { getChatHistory } from '@/api/modules/chat'
+import { getAuthContext, isAuthContextCurrent, onAuthChange, type AuthContext } from '@/utils/auth'
 import { renderMarkdown } from '@/utils/markdown'
 import { useI18n } from 'vue-i18n'
 import SaveAsNoteDialog from './components/SaveAsNoteDialog.vue'
@@ -243,6 +243,7 @@ import KnowledgeLocatePanel from '@/features/locate/KnowledgeLocatePanel.vue'
 import { useTextSelection } from '@/composables/useTextSelection'
 
 const chatStore = useChatStore()
+chatStore.syncAuthContext()
 const { t } = useI18n()
 const { messages } = storeToRefs(chatStore)
 const input = ref('')
@@ -318,26 +319,59 @@ function openSaveNote(idx: number) {
 }
 
 // 刷新后从后端恢复会话历史(Redis 存 chat:{userId})
-onMounted(async () => {
+let mounted = true
+let historyController = new AbortController()
+let historyContext: AuthContext = getAuthContext()
+let pageAuthContext: AuthContext = historyContext
+let stopAuthSubscription: (() => void) | null = null
+async function loadHistory(context: AuthContext, controller: AbortController) {
+  if (!context.token) return
+  const messagesAtRequest = chatStore.messages
   try {
-    const res = await getChatHistory()
+    const res = await getChatHistory(controller.signal)
     const history = res.data || []
-    if (history.length) {
-      chatStore.messages = history.map((h) => ({
-        id: `history-${crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`,
-        role: h.role,
-        content: h.content,
-      }))
+    if (mounted && !controller.signal.aborted && historyContext === context && isAuthContextCurrent(context) && chatStore.messages === messagesAtRequest && !chatStore.sending && history.length) {
+      chatStore.messages = history.map((h) => ({ id: `history-${crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`}`, role: h.role, content: h.content }))
       scrollToBottom()
     }
-  } catch {
-    // 拦截器已提示,刷新后无历史可接受
-  }
+  } catch { /* request interceptor reports current failures */ }
+}
+onBeforeUnmount(() => {
+  mounted = false
+  stopAuthSubscription?.()
+  historyController.abort()
+  void chatStore.stop().catch(() => { /* disconnect/expiry remains the fallback */ })
+})
+onMounted(() => {
+  stopAuthSubscription = onAuthChange(context => {
+    pageAuthContext = context
+    ElMessageBox.close()
+    historyController.abort()
+    historyContext = context
+    historyController = new AbortController()
+    chatStore.syncAuthContext()
+    input.value = ''
+    saveNoteVisible.value = false
+    saveNoteAnswer.value = ''
+    saveNoteQuestion.value = ''
+    clearSelection()
+    if (context.token) void loadHistory(context, historyController)
+  })
+  historyContext = getAuthContext()
+  void loadHistory(historyContext, historyController)
 })
 
 async function onSend() {
+  const context = getAuthContext()
+  chatStore.syncAuthContext()
   const msg = input.value.trim()
-  if (!msg || chatStore.sending) return
+  if (!msg) return
+  if (chatStore.sending) {
+    try { await chatStore.stop() }
+    catch { ElMessage.error('后端停止未确认,请重试停止'); return }
+    if (!isAuthContextCurrent(context)) { chatStore.syncAuthContext(); return }
+  }
+  historyController.abort()
   input.value = ''
   toolsExpanded.value = false
   scrollToBottom()
@@ -345,23 +379,27 @@ async function onSend() {
   scrollToBottom()
 }
 
-function onStop() {
-  if (chatStore.stop()) ElMessage.info(t('chat.stopped'))
+async function onStop() {
+  try { if (await chatStore.stop()) ElMessage.info(t('chat.stopped')) }
+  catch { ElMessage.error('后端停止未确认,请重试停止') }
 }
 
 async function onRetry(idx: number) {
   if (chatStore.sending) return
   scrollToBottom()
+  historyController.abort()
   await chatStore.retry(idx)
   scrollToBottom()
 }
 
 async function onClear() {
+  const context = getAuthContext()
   if (chatStore.messages.length === 0) return
-  await ElMessageBox.confirm(t('chat.clearConfirm'), t('chat.clearTitle'), { type: 'warning' })
   try {
+    await ElMessageBox.confirm(t('chat.clearConfirm'), t('chat.clearTitle'), { type: 'warning' })
+    if (!mounted || pageAuthContext.generation !== context.generation || pageAuthContext.token !== context.token || !isAuthContextCurrent(context)) return
     await chatStore.clear()
-    ElMessageBox.close()
+    if (mounted && pageAuthContext.generation === context.generation && pageAuthContext.token === context.token && isAuthContextCurrent(context)) ElMessageBox.close()
   } catch {
     // 取消
   }
@@ -410,7 +448,7 @@ watch(
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: $space-4 $space-2;
+  padding: $space-4 $space-2 $space-6;
   overscroll-behavior: contain;
   scrollbar-gutter: stable;
 }
@@ -421,7 +459,7 @@ watch(
   bottom: $space-3;
   display: block;
   margin: -44px auto $space-2;
-  padding: 6px $space-3;
+  padding: 6px 14px;
   border: 1px solid $color-primary;
   border-radius: 999px;
   background: $color-bg-card;
@@ -430,6 +468,12 @@ watch(
   cursor: pointer;
   font: inherit;
   font-size: $font-size-xs;
+  font-weight: 500;
+  transition: background-color $transition-fast, transform $transition-fast;
+
+  &:hover {
+    background: $color-primary-light;
+  }
 }
 
 .empty {
@@ -446,7 +490,8 @@ watch(
     .msg-bubble {
       background: $color-primary;
       color: #fff;
-      border-radius: $radius-md $radius-md $radius-sm $radius-md;
+      border-radius: $radius-lg $radius-lg $radius-sm $radius-lg;
+      padding: $space-3 $space-4;
     }
   }
 
@@ -455,8 +500,9 @@ watch(
 
     .msg-bubble {
       background: $color-bg-card;
-      border: 1px solid $color-border;
-      border-radius: $radius-md $radius-md $radius-md $radius-sm;
+      border: 1px solid var(--app-border-light);
+      border-radius: $radius-lg $radius-lg $radius-lg $radius-sm;
+      box-shadow: $shadow-card;
     }
   }
 }
@@ -638,7 +684,7 @@ watch(
 
 .msg-refs {
   margin-top: $space-3;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid $color-border;
   padding-top: $space-2;
 
   .refs-title {
@@ -682,7 +728,7 @@ watch(
   gap: $space-2;
   margin-top: $space-2;
   padding-top: $space-2;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid $color-border;
   font-size: $font-size-xs;
 
   &.stopped {
@@ -697,12 +743,22 @@ watch(
 .msg-actions {
   margin-top: $space-2;
   padding-top: $space-2;
-  border-top: 1px solid rgba(0, 0, 0, 0.06);
+  border-top: 1px solid $color-border;
 }
 
 .input-area {
-  padding: $space-3 0 max($space-2, env(safe-area-inset-bottom));
+  margin: $space-2 0 $space-1;
+  padding: $space-3 $space-4;
   background: $color-bg-card;
+  border: 1px solid $color-border;
+  border-radius: $radius-lg;
+  box-shadow: $shadow-card;
+  transition: border-color $transition-fast, box-shadow $transition-fast;
+
+  &:focus-within {
+    border-color: var(--app-primary-light-5, #8191a7);
+    box-shadow: $shadow-pop;
+  }
 
   .input-toolbar {
     margin-bottom: $space-2;
@@ -715,7 +771,7 @@ watch(
     }
 
     .toolbar-title {
-      color: $color-text-muted;
+      color: $color-text-secondary;
       font-size: $font-size-xs;
       font-weight: 600;
     }
@@ -762,13 +818,32 @@ watch(
 
   .input-row {
     min-width: 0;
+
+    :deep(.el-textarea__inner) {
+      border: 1px solid var(--app-border-light);
+      border-radius: $radius-sm;
+      background: $color-bg;
+      padding: 10px 12px;
+      line-height: 1.6;
+      box-shadow: none;
+      resize: none;
+      transition: border-color $transition-fast, background-color $transition-fast;
+
+      &:focus {
+        border-color: $color-primary;
+        background: $color-bg-card;
+        box-shadow: none;
+      }
+    }
   }
 
   .actions {
     display: flex;
     justify-content: flex-end;
     gap: $space-2;
+    padding-top: $space-2;
     margin-top: $space-2;
+    border-top: 1px solid var(--app-border-light);
   }
 }
 .markdown-body {
@@ -789,6 +864,7 @@ watch(
   }
   :deep(code) {
     font-family: $font-family-mono;
+    color: $color-text;
     background: $color-bg;
     border: 1px solid $color-border;
     border-radius: 3px;
@@ -805,15 +881,26 @@ watch(
     border-left: 3px solid $color-primary;
     background: $color-primary-light;
     padding: $space-2 $space-3;
-    color: $color-text-secondary;
+    color: $color-text;
+    overflow-wrap: anywhere;
     margin: 0 0 8px;
     border-radius: 0 $radius-sm $radius-sm 0;
   }
   :deep(a) { color: $color-primary; text-decoration: none; &:hover { text-decoration: underline; } }
-  :deep(table) { width: 100%; border-collapse: collapse; margin: 0 0 8px; font-size: $font-size-xs; }
+  :deep(table) {
+    display: block;
+    max-width: 100%;
+    overflow-x: auto;
+    white-space: nowrap;
+    border-collapse: collapse;
+    margin: 0 0 8px;
+    color: $color-text;
+    background: $color-bg-card;
+    font-size: $font-size-xs;
+  }
   :deep(th), :deep(td) { border: 1px solid $color-border; padding: 6px 10px; text-align: left; }
-  :deep(th) { background: $color-bg; font-weight: 600; }
-  :deep(tbody tr:nth-child(even)) { background: $color-bg; }
+  :deep(th) { background: $color-bg; color: $color-text; font-weight: 600; }
+  :deep(tbody tr:nth-child(even)) { background: $color-bg; color: $color-text; }
   :deep(hr) { border: none; border-top: 1px solid $color-border; margin: $space-4 0; }
   :deep(.hljs-comment), :deep(.hljs-quote) { color: $color-text-muted; font-style: italic; }
   :deep(.hljs-keyword), :deep(.hljs-selector-tag), :deep(.hljs-literal), :deep(.hljs-section), :deep(.hljs-doctag), :deep(.hljs-type), :deep(.hljs-name) { color: $color-primary; }
@@ -825,7 +912,7 @@ watch(
 
 @media (max-width: $bp-md) {
   .message-list {
-    padding: $space-3 0 $space-4;
+    padding: $space-2 0 $space-3;
   }
 
   .msg-row {
@@ -841,8 +928,13 @@ watch(
   }
 
   .msg-bubble {
-    padding: $space-3;
+    padding: 10px 12px;
     border-radius: $radius-md;
+  }
+
+  .scroll-bottom {
+    bottom: $space-2;
+    margin: -38px auto $space-2;
   }
 
   .msg-tool-trace {
@@ -868,52 +960,65 @@ watch(
     position: sticky;
     bottom: 0;
     z-index: 3;
-    margin: 0 -8px;
-    padding: $space-2 $space-2 max($space-2, env(safe-area-inset-bottom));
-    border-top: 1px solid $color-border;
-    box-shadow: 0 -4px 14px rgba(15, 23, 42, 0.05);
+    margin: $space-1 0 0;
+    border-radius: $radius-md;
+    padding: 10px 12px max(10px, env(safe-area-inset-bottom));
+    border: 1px solid $color-border;
+    box-shadow: $shadow-card;
 
-    .toolbar-title {
-      font-size: 11px;
-    }
+    .input-toolbar {
+      margin-bottom: $space-2;
 
-    .mobile-tools-toggle {
-      display: inline-flex;
-    }
-
-    .toolbar-options {
-      display: none;
-      flex-wrap: wrap;
-      align-items: center;
-      gap: $space-2;
-      padding-top: $space-2;
-
-      &.expanded {
-        display: flex;
+      .toolbar-heading {
+        min-height: 28px;
       }
 
-      .web-search-hint {
-        width: 100%;
-        padding-left: 24px;
-        line-height: 1.4;
+      .toolbar-title {
+        font-size: 12px;
       }
 
-      .toolbar-right {
-        width: 100%;
-        margin-left: 0;
-        padding-top: $space-1;
+      .mobile-tools-toggle {
+        display: inline-flex;
+        min-height: 28px;
+        padding: 4px 2px;
+        font-weight: 500;
+      }
+
+      .toolbar-options {
+        display: none;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: $space-2;
+        padding-top: $space-2;
+
+        &.expanded {
+          display: flex;
+        }
+
+        .web-search-hint {
+          width: 100%;
+          padding-left: 24px;
+          line-height: 1.4;
+        }
+
+        .toolbar-right {
+          width: 100%;
+          margin-left: 0;
+          padding-top: $space-1;
+        }
       }
     }
 
     .input-row :deep(.el-textarea__inner) {
-      min-height: 48px !important;
-      padding: 10px 12px;
+      min-height: 44px !important;
+      padding: 8px 10px;
       font-size: $font-size-md;
     }
 
     .actions {
       justify-content: space-between;
-      margin-top: $space-1;
+      margin-top: $space-2;
+      padding-top: $space-2;
 
       .el-button {
         min-height: 36px;

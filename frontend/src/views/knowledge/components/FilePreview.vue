@@ -53,13 +53,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { isCancel } from 'axios'
 import { useI18n } from 'vue-i18n'
 import { Fold, FullScreen, Loading, WarningFilled } from '@element-plus/icons-vue'
 import { getFileContent } from '@/api/modules/knowledge'
-import { renderMarkdown } from '@/utils/markdown'
 import { splitByQuery, truncate } from '@/utils/highlight'
 import { useDrawerSize } from '@/composables/useDrawerSize'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 
 /** B-110 可选定位入参:命中片段原文 + 选中查询词(不传则行为与既有完全一致) */
 export interface FilePreviewLocate {
@@ -89,26 +90,65 @@ const notSupported = ref(false)
 const fileName = ref('')
 const activeFileId = ref<number | null>(null)
 const requestSeq = ref(0)
-const rawContent = ref('')
+const renderedHtml = ref('')
 const articleRef = ref<HTMLElement | null>(null)
 const locateBanner = ref(false)
 const locateChunkText = ref('')
 const locateQuery = ref('')
 
 let pendingLocate: FilePreviewLocate | null = null
+interface PreviewLoad {
+  sequence: number
+  fileId: number
+  context: ReturnType<typeof getAuthContext>
+  controller: AbortController
+}
+let alive = true
+let activeLoad: PreviewLoad | null = null
+let flashTimer: number | undefined
+
+function current(load: PreviewLoad) {
+  return alive && visible.value && activeLoad === load && requestSeq.value === load.sequence
+    && activeFileId.value === load.fileId && !load.controller.signal.aborted
+    && isAuthContextCurrent(load.context)
+}
+
+/** Drawer关闭不会卸载此组件；同步失效并取消只属于本预览的GET。 */
+function invalidate() {
+  requestSeq.value += 1
+  const old = activeLoad
+  activeLoad = null
+  old?.controller.abort()
+  if (flashTimer !== undefined) { window.clearTimeout(flashTimer); flashTimer = undefined }
+  activeFileId.value = null
+  renderedHtml.value = ''
+  loading.value = false
+  loadFailed.value = false
+  notSupported.value = false
+  locateBanner.value = false
+  locateChunkText.value = ''
+  locateQuery.value = ''
+  pendingLocate = null
+}
+
+function close() {
+  if (visible.value) visible.value = false
+  else invalidate()
+}
+
+watch(visible, value => { if (!value) invalidate() }, { flush: 'sync' })
+const unsubscribeAuth = onAuthChange(() => { if (alive) close() })
+onBeforeUnmount(() => { alive = false; unsubscribeAuth(); close() })
 
 const bannerSegments = computed(() =>
   splitByQuery(truncate(locateChunkText.value, 240), locateQuery.value),
 )
 
-const renderedHtml = computed(() =>
-  rawContent.value ? renderMarkdown(rawContent.value) : '',
-)
-
 function open(file: FilePreviewOpenOptions) {
+  if (!alive) return
+  invalidate()
   activeFileId.value = file.id
   fileName.value = file.fileName || `#${file.id}`
-  rawContent.value = ''
   notSupported.value = false
   loadFailed.value = false
   locateBanner.value = false
@@ -116,50 +156,66 @@ function open(file: FilePreviewOpenOptions) {
   locateQuery.value = ''
   pendingLocate = file.locate ?? null
   visible.value = true
-  load(file.id)
+  void load(file.id)
 }
 
 function retry() {
+  if (!alive || !visible.value || loading.value) return
   const id = activeFileId.value
   if (id == null) {
-    loadFailed.value = true
     return
   }
   void load(id)
 }
 
 async function load(id: number) {
-  const requestId = ++requestSeq.value
+  if (!alive || !visible.value || activeFileId.value !== id) return
+  activeLoad?.controller.abort()
+  const operation: PreviewLoad = {
+    sequence: ++requestSeq.value,
+    fileId: id,
+    context: getAuthContext(),
+    controller: new AbortController(),
+  }
+  activeLoad = operation
   let shouldLocate = false
   activeFileId.value = id
   loading.value = true
   loadFailed.value = false
   notSupported.value = false
   try {
-    const res = await getFileContent(id)
-    if (requestId !== requestSeq.value) return
+    const res = await getFileContent(id, operation.controller.signal)
+    if (!current(operation)) return
 
     const vo = res.data
     if (vo?.content == null) {
       notSupported.value = true
       pendingLocate = null
     } else {
-      rawContent.value = vo.content
+      if (vo.content) {
+        const { renderMarkdown } = await import('@/utils/markdown')
+        if (!current(operation)) return
+        renderedHtml.value = renderMarkdown(vo.content)
+      } else {
+        renderedHtml.value = ''
+      }
       shouldLocate = true
     }
-  } catch {
-    if (requestId !== requestSeq.value) return
+  } catch (error) {
+    if (!current(operation) || isCancel(error)) return
 
     loadFailed.value = true
     ElMessage.error(t('filePreview.loadFailed'))
   } finally {
-    if (requestId === requestSeq.value) {
+    // Context can also expire without an explicit set/clear notification (e.g. a login attempt).
+    if (activeLoad === operation && !isAuthContextCurrent(operation.context)) close()
+    else if (current(operation)) {
       loading.value = false
     }
   }
   // loading 关闭、原文渲染后再定位(article 仅在非 loading 时渲染)
-  if (shouldLocate && requestId === requestSeq.value) {
-    await applyLocate(requestId)
+  if (shouldLocate && current(operation)) {
+    await applyLocate(operation)
   }
 }
 
@@ -256,7 +312,8 @@ function highlightChunk(chunkText: string): boolean {
     range.insertNode(mark)
     mark.scrollIntoView({ block: 'center', behavior: 'smooth' })
     mark.classList.add('fp-locate-flash')
-    window.setTimeout(() => mark.classList.remove('fp-locate-flash'), 1600)
+    if (flashTimer !== undefined) window.clearTimeout(flashTimer)
+    flashTimer = window.setTimeout(() => { flashTimer = undefined; mark.classList.remove('fp-locate-flash') }, 1600)
     return true
   } catch {
     return false
@@ -264,14 +321,15 @@ function highlightChunk(chunkText: string): boolean {
 }
 
 /** 内容渲染完成后按可选 locate 入参定位;失败则降级为顶部片段展示 */
-async function applyLocate(requestId: number) {
+async function applyLocate(operation: PreviewLoad) {
+  if (!current(operation)) return
   const locate = pendingLocate
   pendingLocate = null
   if (!locate) return
   locateChunkText.value = locate.content
   locateQuery.value = locate.query
   await nextTick()
-  if (requestId !== requestSeq.value) return
+  if (!current(operation)) return
   if (!highlightChunk(locate.content)) {
     locateBanner.value = true
   }

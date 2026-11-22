@@ -23,17 +23,126 @@ a {
 }
 
 // ===== Element Plus 主题化(设计系统落地,主色 #2563EB) =====
-:root {
-  --el-color-primary: #2563EB;
-  --el-color-primary-light-3: #6692F1;
-  --el-color-primary-light-5: #92B1F5;
-  --el-color-primary-light-7: #BED0F9;
-  --el-color-primary-light-8: #D3E0FB;
-  --el-color-primary-light-9: #E9EFFD;
-  --el-color-primary-dark-2: #1E4FBC;
-  --el-border-radius-base: 6px;
+:root, :root[data-theme='paper'] {
+  --app-color-primary: #314b73;
+  --app-color-on-primary: #FFFFFF;
+  --app-color-primary-light: #e3e8ea;
+  --app-color-secondary: #38666e;
+  --app-color-accent: #875b1a;
+  --app-color-success: #34714b;
+  --app-color-warning: #87621f;
+  --app-color-danger: #a13930;
+  --app-color-bg: #f5f3ee;
+  --app-color-bg-card: #fcfbf7;
+  --app-color-text: #202925;
+  --app-color-text-secondary: #536059;
+  --app-color-text-muted: #637069;
+  --app-color-border: #c9cfc7;
+  --app-color-muted: #efeee8;
+  --app-color-hover: #efeee8;
+  --app-primary-light-3: #52688a;
+  --app-primary-light-5: #8191a7;
+  --app-primary-light-7: #bac4cf;
+  --app-primary-light-8: #d1d8df;
+  --app-primary-dark-2: #263d60;
+  --app-border-light: #d9ddd6;
+  --app-focus: #295f9c;
+}
+
+:root[data-theme='white'] {
+  --app-color-primary: #315a94;
+  --app-color-on-primary: #FFFFFF;
+  --app-color-primary-light: #e6edf5;
+  --app-color-secondary: #38666e;
+  --app-color-accent: #875b1a;
+  --app-color-success: #34714b;
+  --app-color-warning: #87621f;
+  --app-color-danger: #a13930;
+  --app-color-bg: #f6f8fb;
+  --app-color-bg-card: #ffffff;
+  --app-color-text: #172033;
+  --app-color-text-secondary: #526078;
+  --app-color-text-muted: #5b697c;
+  --app-color-border: #d9e0e9;
+  --app-color-muted: #eef2f6;
+  --app-color-hover: #eef2f6;
+  --app-primary-light-3: #5073a4;
+  --app-primary-light-5: #98acca;
+  --app-primary-light-7: #c1cedf;
+  --app-primary-light-8: #d6deea;
+  --app-primary-dark-2: #274876;
+  --app-border-light: #eaeef3;
+  --app-focus: #295f9c;
+}
+
+:root[data-theme='mist'] {
+  --app-color-primary: #356349;
+  --app-color-on-primary: #FFFFFF;
+  --app-color-primary-light: #e2ece3;
+  --app-color-secondary: #38666e;
+  --app-color-accent: #875b1a;
+  --app-color-success: #34714b;
+  --app-color-warning: #87621f;
+  --app-color-danger: #a13930;
+  --app-color-bg: #f1f5f1;
+  --app-color-bg-card: #fbfdf9;
+  --app-color-text: #26342d;
+  --app-color-text-secondary: #506457;
+  --app-color-text-muted: #5b6b60;
+  --app-color-border: #c9d6ca;
+  --app-color-muted: #e8efe6;
+  --app-color-hover: #e8efe6;
+  --app-primary-light-3: #537b63;
+  --app-primary-light-5: #98b0a1;
+  --app-primary-light-7: #c0cfc4;
+  --app-primary-light-8: #d3ded6;
+  --app-primary-dark-2: #2a4f3a;
+  --app-border-light: #e0e8df;
+  --app-focus: #295f9c;
+}
+
+:root, :root[data-theme] {
+  color-scheme: light;
+  --el-color-primary: var(--app-color-primary);
+  --el-color-primary-light-9: var(--app-color-primary-light);
+  --el-color-success: var(--app-color-success);
+  --el-color-warning: var(--app-color-warning);
+  --el-color-danger: var(--app-color-danger);
+  --el-color-error: var(--app-color-danger);
+  --el-color-info: var(--app-color-text-secondary);
+  --el-text-color-primary: var(--app-color-text);
+  --el-text-color-regular: var(--app-color-text);
+  --el-text-color-secondary: var(--app-color-text-secondary);
+  --el-text-color-placeholder: var(--app-color-text-muted);
+  --el-text-color-disabled: var(--app-color-text-secondary);
+  --el-disabled-text-color: var(--app-color-text-secondary);
+  --el-disabled-bg-color: var(--app-color-muted);
+  --el-bg-color: var(--app-color-bg-card);
+  --el-bg-color-overlay: var(--app-color-bg-card);
+  --el-bg-color-page: var(--app-color-bg);
+  --el-fill-color-blank: var(--app-color-bg-card);
+  --el-fill-color-light: var(--app-color-muted);
+  --el-fill-color: var(--app-color-muted);
+  --el-fill-color-lighter: var(--app-color-bg-card);
+  --el-border-color: var(--app-color-border);
+  --el-color-primary-light-3: var(--app-primary-light-3);
+  --el-color-primary-light-5: var(--app-primary-light-5);
+  --el-color-primary-light-7: var(--app-primary-light-7);
+  --el-color-primary-light-8: var(--app-primary-light-8);
+  --el-color-primary-dark-2: var(--app-primary-dark-2);
+  --el-border-color-light: var(--app-border-light);
+  --el-border-color-lighter: var(--app-border-light);
+  --el-border-radius-base: 5px;
   --el-border-radius-small: 4px;
 }
+
+:focus-visible { outline: 3px solid var(--app-focus); outline-offset: 3px; }
+.el-button:focus-visible { outline: 3px solid var(--app-focus); outline-offset: 3px; }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; transition-duration: .01ms !important; }
+}
+@media (max-width: 768px) { html, body, #app { font-size: 16px; } }
+
 
 // 主内容区移动端留边
 .el-main {
@@ -42,4 +151,21 @@ a {
   @media (max-width: $bp-sm) {
     padding: 12px;
   }
+}
+
+.el-button.is-disabled { --el-button-disabled-bg-color: var(--app-color-muted); --el-button-disabled-border-color: var(--app-color-border); --el-button-disabled-text-color: var(--app-color-text-secondary); }
+
+
+// ElementPlus typed text/plain buttons otherwise use a low-contrast disabled tint.
+:root[data-theme] .el-button.is-disabled:is(.is-text, .is-link, .is-plain) { color: var(--app-color-text-secondary); }
+
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--app-color-border) transparent;
+}
+
+.el-dialog {
+  border: 1px solid var(--app-border-light);
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.12);
+  border-radius: 10px;
 }

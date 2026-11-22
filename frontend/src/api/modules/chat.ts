@@ -6,6 +6,6 @@ export interface ChatHistoryItem {
   content: string
 }
 
-export function getChatHistory() {
-  return request.get<unknown, Result<ChatHistoryItem[]>>('/chat/history')
+export function getChatHistory(signal?: AbortSignal) {
+  return request.get<unknown, Result<ChatHistoryItem[]>>('/chat/history', { signal })
 }

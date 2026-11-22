@@ -99,7 +99,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { isCancel } from 'axios'
 import { useI18n } from 'vue-i18n'
 import { useRouter } from 'vue-router'
 import { Collection, Document, Loading, Refresh, View } from '@element-plus/icons-vue'
@@ -111,26 +112,78 @@ import type { EChartsType } from 'echarts/core'
 import { getKnowledgeGraph } from '@/api/modules/graph'
 import type { GraphEdgeVO, GraphNodeVO } from '@/types/api'
 import FilePreview from './components/FilePreview.vue'
+import { getAuthContext, getToken, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
+import { useTheme } from '@/composables/useTheme'
 
-/** 独立 /graph 页(含标题)与 /tree 页第二视图(仅图体)共用;嵌入时数据随挂载自动加载,切走即销毁重置 */
+/** /graph 页使用；showHeader仅控制展示。每个实例独立加载和释放请求、图表资源。 */
 const props = withDefaults(defineProps<{ showHeader?: boolean }>(), { showHeader: true })
 
 echarts.use([GraphChart, TooltipComponent, LegendComponent, CanvasRenderer])
 
 const { t } = useI18n()
 const router = useRouter()
+const { theme } = useTheme()
+
+const THEME_GRAPH_COLORS = {
+  paper: { label: '#536059', structure: '#8191a7', similar: '#314b73' },
+  white: { label: '#526078', structure: '#98acca', similar: '#315a94' },
+  mist: { label: '#506457', structure: '#98b0a1', similar: '#356349' },
+} as const
 
 const loading = ref(false)
 const loadFailed = ref(false)
 const nodes = ref<GraphNodeVO[]>([])
 const edges = ref<GraphEdgeVO[]>([])
 const selected = ref<GraphNodeVO | null>(null)
-const requestSeq = ref(0)
+interface GraphLoad { context: ReturnType<typeof getAuthContext>; controller: AbortController }
+let alive = true
+let activeLoad: GraphLoad | null = null
 
 const chartRef = ref<HTMLDivElement>()
 let chart: EChartsType | null = null
 let resizeHandler: (() => void) | null = null
 let resizeObserver: ResizeObserver | null = null
+
+function current(load: GraphLoad) {
+  return alive && activeLoad === load && !load.controller.signal.aborted && isAuthContextCurrent(load.context)
+}
+
+function cancelLoad() {
+  const old = activeLoad
+  activeLoad = null
+  old?.controller.abort()
+}
+
+function disposeChart() {
+  if (resizeHandler) window.removeEventListener('resize', resizeHandler)
+  resizeHandler = null
+  resizeObserver?.disconnect()
+  resizeObserver = null
+  chart?.dispose()
+  chart = null
+}
+
+function clearGraph() {
+  cancelLoad()
+  nodes.value = []
+  edges.value = []
+  selected.value = null
+  loading.value = false
+  loadFailed.value = false
+  disposeChart()
+}
+
+const unsubscribeAuth = onAuthChange((context) => {
+  if (!alive) return
+  clearGraph()
+  if (context.token) void loadGraph()
+})
+
+watch(theme, () => {
+  if (alive && hasData.value && !loading.value && chart) {
+    renderChart()
+  }
+})
 
 /** 按条目配色(Obsidian 文件夹分色):8 色循环 */
 const PALETTE = [
@@ -191,29 +244,35 @@ function openOriginal() {
 }
 
 async function loadGraph() {
-  const requestId = ++requestSeq.value
+  if (!alive) return
+  cancelLoad()
+  if (!getToken()) { clearGraph(); return }
+  const operation: GraphLoad = { context: getAuthContext(), controller: new AbortController() }
+  activeLoad = operation
   loading.value = true
   loadFailed.value = false
   try {
-    const res = await getKnowledgeGraph()
-    if (requestId !== requestSeq.value) return
+    const res = await getKnowledgeGraph(operation.controller.signal)
+    if (!current(operation)) return
 
     const vo = res.data
     nodes.value = vo?.nodes ?? []
     edges.value = vo?.edges ?? []
     selected.value = null
     await nextTick()
-    if (requestId === requestSeq.value) {
+    if (current(operation)) {
       renderChart()
     }
-  } catch {
-    if (requestId !== requestSeq.value) return
+  } catch (error) {
+    if (!current(operation) || isCancel(error)) return
 
     loadFailed.value = true
     ElMessage.error(t('graph.loadFailed'))
   } finally {
-    if (requestId === requestSeq.value) {
-      loading.value = false
+    if (alive && activeLoad === operation) {
+      // Login attempts can change the auth generation without a set/clear notification.
+      if (!isAuthContextCurrent(operation.context)) clearGraph()
+      else { activeLoad = null; loading.value = false }
     }
   }
 }
@@ -233,6 +292,8 @@ function renderChart() {
     })
   }
 
+  const palette = THEME_GRAPH_COLORS[theme.value] ?? THEME_GRAPH_COLORS.paper
+
   // 条目 → category 索引(配色/图例)
   const categories = knowledgeNodes.value.map((k, i) => ({
     name: k.name,
@@ -250,7 +311,7 @@ function renderChart() {
       show: n.type === 'knowledge',
       position: 'bottom' as const,
       fontSize: 12,
-      color: '#475569',
+      color: palette.label,
       formatter: (p: { name: string }) =>
         p.name.length > 14 ? p.name.slice(0, 14) + '…' : p.name,
     },
@@ -260,9 +321,9 @@ function renderChart() {
     ...e,
     lineStyle:
       e.type === 'structure'
-        ? { color: '#94A3B8', width: 1.5, type: 'solid' as const, curveness: 0 }
+        ? { color: palette.structure, width: 1.5, type: 'solid' as const, curveness: 0 }
         : {
-            color: '#2563EB',
+            color: palette.similar,
             width: 0.8 + e.weight * 2.2,
             type: 'dashed' as const,
             opacity: 0.35 + e.weight * 0.5,
@@ -275,10 +336,10 @@ function renderChart() {
     aria: { enabled: true },
     tooltip: {
       formatter: (p: { data?: { node?: GraphNodeVO } }) =>
-        p.data?.node ? `${p.data.node.name}` : '',
+        p.data?.node ? echarts.format.encodeHTML(p.data.node.name) : '',
     },
     legend: categories.length
-      ? [{ data: categories.map((c) => c.name), type: 'scroll', bottom: 8, icon: 'circle' }]
+      ? [{ data: categories.map((c) => c.name), type: 'scroll', bottom: 8, icon: 'circle', textStyle: { color: palette.label } }]
       : [],
     series: [
       {
@@ -308,10 +369,10 @@ function renderChart() {
 
 onMounted(loadGraph)
 onBeforeUnmount(() => {
-  if (resizeHandler) window.removeEventListener('resize', resizeHandler)
-  resizeObserver?.disconnect()
-  chart?.dispose()
-  chart = null
+  alive = false
+  cancelLoad()
+  unsubscribeAuth()
+  disposeChart()
 })
 </script>
 
@@ -329,6 +390,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   justify-content: space-between;
   gap: $space-4;
+  padding-bottom: $space-4;
+  border-bottom: 1px solid var(--app-border-light);
   margin-bottom: $space-4;
 
   .graph-heading {
@@ -337,7 +400,10 @@ onBeforeUnmount(() => {
 
   .graph-title {
     margin: 0;
-    font-size: $font-size-lg;
+    font-family: $font-family-display;
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.015em;
     line-height: 1.35;
   }
 
@@ -368,6 +434,9 @@ onBeforeUnmount(() => {
 .graph-card {
   min-width: 0;
   overflow: hidden;
+  border: 1px solid var(--app-border-light);
+  border-radius: $radius-md;
+  box-shadow: $shadow-card;
 
   :deep(.el-card__body) {
     padding: 0;
@@ -381,7 +450,7 @@ onBeforeUnmount(() => {
   gap: $space-3;
   min-height: 44px;
   padding: $space-2 $space-3;
-  border-bottom: 1px solid $color-border;
+  border-bottom: 1px solid var(--app-border-light);
   background: $color-bg-card;
 
   .graph-hint {
@@ -417,6 +486,9 @@ onBeforeUnmount(() => {
   min-width: 0;
   height: fit-content;
   flex-shrink: 0;
+  border: 1px solid var(--app-border-light);
+  border-radius: $radius-md;
+  box-shadow: $shadow-card;
 
   .side-header {
     display: flex;
@@ -505,7 +577,7 @@ onBeforeUnmount(() => {
   }
 
   .line-structure {
-    border-top: 2px solid #94a3b8;
+    border-top: 2px solid var(--app-primary-light-5, #8191a7);
   }
 
   .line-similar {

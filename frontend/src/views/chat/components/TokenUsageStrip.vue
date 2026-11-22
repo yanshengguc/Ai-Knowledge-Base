@@ -19,11 +19,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { DataLine } from '@element-plus/icons-vue'
 import { getTokenUsageSummary, type TokenUsageSummary } from '@/api/modules/tokenUsage'
 import { useChatStore } from '@/stores/chat'
+import { getAuthContext, isAuthContextCurrent, onAuthChange, type AuthContext } from '@/utils/auth'
 import Tip from '@/components/Tip.vue'
 
 const { t } = useI18n()
@@ -35,12 +36,41 @@ const monthCostAll = computed(() =>
   (Number(chat.value.monthCost) || 0) + (Number(embedding.value.monthCost) || 0)
 )
 
+let alive = true
+let activeLoad: { context: AuthContext; controller: AbortController } | null = null
+let sendingContext: AuthContext | null = chatStore.sending ? getAuthContext() : null
+
+function cancelLoad() {
+  if (!activeLoad) return
+  activeLoad.controller.abort()
+  activeLoad = null
+}
+
 async function refresh() {
+  cancelLoad()
+  const context = getAuthContext()
+  if (!alive || !context.token) {
+    summary.value = null
+    return
+  }
+  const controller = new AbortController()
+  const op = { context, controller }
+  activeLoad = op
   try {
-    const res = await getTokenUsageSummary()
-    if (res.code === 200) summary.value = res.data
+    const res = await getTokenUsageSummary(controller.signal)
+    if (
+      alive &&
+      activeLoad === op &&
+      !controller.signal.aborted &&
+      isAuthContextCurrent(context) &&
+      res.code === 200
+    ) {
+      summary.value = res.data
+    }
   } catch {
     // 用量条是非关键信息,拉取失败静默隐藏
+  } finally {
+    if (activeLoad === op) activeLoad = null
   }
 }
 
@@ -56,11 +86,34 @@ function fmtCost(n?: number) {
   return v >= 0.01 ? v.toFixed(2) : v.toFixed(4)
 }
 
-onMounted(refresh)
+const unsubscribeAuth = onAuthChange(context => {
+  if (!alive) return
+  cancelLoad()
+  sendingContext = null
+  summary.value = null
+  if (context.token) void refresh()
+})
+
+onMounted(() => { void refresh() })
+onBeforeUnmount(() => {
+  alive = false
+  unsubscribeAuth()
+  cancelLoad()
+  sendingContext = null
+})
+
 // 一轮回答结束后自动刷新(sending: true -> false)
 watch(() => chatStore.sending, (nv, ov) => {
-  if (ov && !nv) refresh()
-})
+  if (nv) {
+    sendingContext = getAuthContext()
+    return
+  }
+  const started = sendingContext
+  sendingContext = null
+  if (ov && !nv && started && isAuthContextCurrent(started) && started.token) {
+    void refresh()
+  }
+}, { flush: 'sync' })
 </script>
 
 <style scoped>
@@ -75,8 +128,9 @@ watch(() => chatStore.sending, (nv, ov) => {
   font-size: 12px;
   color: var(--el-text-color-secondary);
   background: var(--el-fill-color-light);
-  border-radius: 10px;
-  padding: 3px 10px;
+  border: 1px solid var(--app-border-light);
+  border-radius: 999px;
+  padding: 3px 11px;
   cursor: default;
 }
 .strip-inner b {

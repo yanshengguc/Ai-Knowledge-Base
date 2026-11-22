@@ -55,7 +55,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useUserStore } from '@/stores/user'
 import { Close, UploadFilled } from '@element-plus/icons-vue'
 import { getFileById, uploadFile } from '@/api/modules/knowledge'
 import type { FileVO } from '@/types/api'
@@ -66,6 +67,17 @@ import { useI18n } from 'vue-i18n'
 const props = defineProps<{ knowledgeId: number }>()
 const emit = defineEmits<{ (e: 'file-processed'): void }>()
 const { t } = useI18n()
+const userStore = useUserStore()
+interface UploadRun {
+  generation: number
+  knowledgeId: number
+  token: string
+  fileId?: number
+  polling: boolean
+}
+let alive = true
+let generation = 0
+let activeRun: UploadRun | null = null
 
 const selectedFile = ref<File | null>(null)
 const uploading = ref(false)
@@ -103,66 +115,90 @@ const uploadLocked = computed(() => uploading.value || uploadedFile.value?.statu
 
 /** 父级删除文件时调用:若删除的正是轮询中的文件,停止轮询并清空状态 */
 function resetIf(fileId: number) {
-  if (uploadedFile.value?.id === fileId) {
-    stopPolling()
-    uploadedFile.value = null
-    pollingError.value = false
-    pollingTimedOut.value = false
-  }
+  if (uploadedFile.value?.id === fileId || activeRun?.fileId === fileId) invalidateRun()
 }
 defineExpose({ resetIf })
 
-function startPolling(fileId: number) {
+function isCurrent(run: UploadRun) {
+  return alive && activeRun === run && run.generation === generation
+    && run.knowledgeId === props.knowledgeId && run.token === userStore.token
+}
+
+function invalidateRun() {
+  generation += 1
+  activeRun = null
+  stopPolling()
+  selectedFile.value = null
+  uploading.value = false
+  uploadProgress.value = 0
+  uploadedFile.value = null
+  pollingError.value = false
+  pollingTimedOut.value = false
+}
+
+watch(() => [props.knowledgeId, userStore.token], invalidateRun, { flush: 'sync' })
+onBeforeUnmount(() => { alive = false; invalidateRun() })
+
+function startPolling(run: UploadRun) {
+  if (!isCurrent(run) || run.fileId == null || run.polling) return
   stopPolling()
   pollingError.value = false
   pollingTimedOut.value = false
   pollingFailures = 0
   pollingDeadline = Date.now() + POLL_TIMEOUT_MS
-  schedulePoll(fileId, POLL_INTERVAL_MS)
+  schedulePoll(run, POLL_INTERVAL_MS)
 }
 
-function schedulePoll(fileId: number, delay: number) {
-  pollTimer = window.setTimeout(() => void pollOnce(fileId), delay)
+function schedulePoll(run: UploadRun, delay: number) {
+  if (!isCurrent(run)) return
+  pollTimer = window.setTimeout(() => {
+    if (!isCurrent(run)) return
+    pollTimer = undefined
+    void pollOnce(run)
+  }, delay)
 }
 
-async function pollOnce(fileId: number) {
-  pollTimer = undefined
-  if (uploadedFile.value?.id !== fileId) return
+async function pollOnce(run: UploadRun) {
+  const fileId = run.fileId
+  if (!isCurrent(run) || run.polling || fileId == null || uploadedFile.value?.id !== fileId) return
   if (Date.now() >= pollingDeadline) {
     pollingTimedOut.value = true
     pollingError.value = true
     return
   }
 
+  run.polling = true
   try {
     const res = await getFileById(fileId)
-    if (uploadedFile.value?.id !== fileId) return
+    if (!isCurrent(run)) return
     uploadedFile.value = res.data
     pollingFailures = 0
     if (res.data.status === 'SUCCESS' || res.data.status === 'FAILED') {
       stopPolling()
       if (res.data.status === 'SUCCESS') ElMessage.success(t('upload.docSuccess'))
       else ElMessage.error(t('upload.docFailed'))
+      activeRun = null
       emit('file-processed')
       return
     }
-    schedulePoll(fileId, POLL_INTERVAL_MS)
   } catch {
+    if (!isCurrent(run)) return
     pollingFailures += 1
     if (pollingFailures >= MAX_POLL_FAILURES) {
       pollingError.value = true
       return
     }
     // 网络抖动时退避重试,避免固定间隔持续打满接口;成功后恢复正常间隔
-    const retryDelay = POLL_INTERVAL_MS * 2 ** (pollingFailures - 1)
-    schedulePoll(fileId, retryDelay)
+  } finally {
+    if (isCurrent(run)) run.polling = false
   }
+  schedulePoll(run, POLL_INTERVAL_MS * 2 ** Math.max(0, pollingFailures - 1))
 }
 
 function retryPolling() {
-  const fileId = uploadedFile.value?.id
-  if (!fileId) return
-  startPolling(fileId)
+  const run = activeRun
+  if (!run || !isCurrent(run) || !pollingError.value) return
+  startPolling(run)
 }
 
 function stopPolling() {
@@ -171,12 +207,12 @@ function stopPolling() {
     pollTimer = undefined
   }
 }
-onBeforeUnmount(stopPolling)
 
 // 与后端 FileServiceImpl 白名单保持一致(accept 只过滤选择器,拖拽文件靠这里的校验兜底)
 const ALLOWED_EXTS = ['pdf', 'docx', 'md']
 
 function onFileChange(file: any) {
+  if (!alive) return
   const raw = file.raw as File
   if (!raw) return
   const ext = raw.name.split('.').pop()?.toLowerCase()
@@ -188,22 +224,24 @@ function onFileChange(file: any) {
     ElMessage.error(t('upload.sizeError'))
     return
   }
-  stopPolling()
-  uploadedFile.value = null
-  pollingError.value = false
-  pollingTimedOut.value = false
+  invalidateRun()
   selectedFile.value = raw
 }
 
 async function onUpload() {
-  if (!selectedFile.value) return
+  if (!alive || uploading.value || !selectedFile.value || uploadedFile.value?.status === 'PROCESSING') return
+  const file = selectedFile.value
+  const run: UploadRun = { generation: ++generation, knowledgeId: props.knowledgeId, token: userStore.token, polling: false }
+  stopPolling()
+  activeRun = run
   uploading.value = true
   uploadedFile.value = null // 开始新一轮,清掉上一次的状态显示
   pollingError.value = false
   pollingTimedOut.value = false
   try {
     uploadProgress.value = 0
-    const res = await uploadFile(props.knowledgeId, selectedFile.value, (p) => (uploadProgress.value = p))
+    const res = await uploadFile(run.knowledgeId, file, (p) => { if (isCurrent(run)) uploadProgress.value = p })
+    if (!isCurrent(run)) return
     const fileId = (res.data as FileVO)?.id
     if (!fileId) {
       ElMessage.error(t('upload.uploadResponseInvalid'))
@@ -212,11 +250,12 @@ async function onUpload() {
     ElMessage.success(t('upload.uploadSuccess'))
     selectedFile.value = null // 上传请求已受理,清空选中;连续传文件时无需手动移除上一个
     uploadedFile.value = { id: fileId, status: 'PROCESSING' }
-    startPolling(fileId)
+    run.fileId = fileId
+    startPolling(run)
   } catch {
     // 请求拦截器负责展示服务端错误,保留已选文件以便用户重试
   } finally {
-    uploading.value = false
+    if (isCurrent(run)) uploading.value = false
   }
 }
 </script>
@@ -232,7 +271,47 @@ async function onUpload() {
   box-shadow: $shadow-card;
 
   h3 {
-    margin-bottom: $space-4;
+    font-size: 14px;
+    font-weight: 600;
+    color: $color-text;
+    margin-bottom: $space-3;
+  }
+
+  :deep(.el-upload-dragger) {
+    padding: 18px 16px;
+    border: 1px dashed $color-border;
+    border-radius: $radius-sm;
+    background: $color-bg-card;
+    transition: border-color $transition-fast, background-color $transition-fast;
+
+    &:hover {
+      border-color: $color-primary;
+      background: $color-primary-light;
+    }
+  }
+
+  :deep(.el-icon--upload) {
+    font-size: 28px;
+    margin-bottom: 6px;
+    color: $color-primary;
+  }
+
+  :deep(.el-upload__text) {
+    font-size: 13px;
+    line-height: 1.5;
+    color: $color-text-secondary;
+
+    em {
+      color: $color-primary;
+      font-style: normal;
+      font-weight: 600;
+    }
+  }
+
+  :deep(.el-upload__tip) {
+    margin-top: 6px;
+    font-size: 12px;
+    color: $color-text-secondary;
   }
 }
 

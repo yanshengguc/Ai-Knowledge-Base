@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 import { chat as apiChat, clearChat as apiClearChat } from '@/api/modules/knowledge'
-import { getToken } from '@/utils/auth'
+import { getAuthContext, getToken, isAuthContextCurrent, type AuthContext } from '@/utils/auth'
 import type { ChatResponse, ToolTraceEvent } from '@/types/api'
 
 export interface StreamRequest {
@@ -29,7 +29,8 @@ export interface MessageItem {
 }
 
 // SSE 流式接口地址:与 axios baseURL 同源(来自 .env.*),开发走 vite 代理,生产走 nginx 反代
-const SSE_URL = `${import.meta.env.VITE_API_BASE ?? '/api'}/chat/stream`
+const CHAT_URL = `${import.meta.env.VITE_API_BASE ?? '/api'}/chat`
+const SSE_URL = `${CHAT_URL}/stream`
 
 // 工具名 → 时间线友好标签(未识别的工具原样展示)
 const TOOL_LABELS: Record<string, string> = {
@@ -42,7 +43,49 @@ const TOOL_LABELS: Record<string, string> = {
 }
 
 let messageSeq = 0
-let activeController: AbortController | null = null
+interface ActiveRun {
+  controller: AbortController
+  token: string | null
+  reservation: Promise<string>
+  cancellation?: Promise<void>
+  cancelFailed?: boolean
+  assistant: MessageItem
+  context: AuthContext
+}
+let activeRun: ActiveRun | null = null
+let messagesOwner: AuthContext | null = null
+
+async function reserveRun(token: string | null): Promise<string> {
+  const response = await fetch(`${CHAT_URL}/runs`, {
+    method: 'POST', headers: { Authorization: `Bearer ${token}` },
+    signal: AbortSignal.timeout(15_000),
+  })
+  const result = await response.json()
+  if (!response.ok || result.code !== 200 || !result.data?.runId) throw new Error(result.message || '无法创建本轮任务')
+  return result.data.runId
+}
+
+function cancelRun(run: ActiveRun): Promise<void> {
+  run.controller.abort()
+  if (!run.cancellation) {
+    run.cancellation = (async () => {
+      let id: string
+      try { id = await run.reservation }
+      catch { return } // Reservation failed: no stream/model request was started.
+      const response = await fetch(`${CHAT_URL}/runs/${encodeURIComponent(id)}/cancel`, {
+        method: 'POST', headers: { Authorization: `Bearer ${run.token}` },
+        signal: AbortSignal.timeout(15_000),
+      })
+      const result = await response.json()
+      if (!response.ok || result.code !== 200) throw new Error(result.message || '后端停止未确认,请重试停止')
+    })().then(() => { run.cancelFailed = false }).catch(error => {
+      run.cancelFailed = true
+      run.cancellation = undefined
+      throw error
+    })
+  }
+  return run.cancellation
+}
 
 function createMessageId(): string {
   messageSeq += 1
@@ -69,7 +112,22 @@ export const useChatStore = defineStore('chat', {
     sending: false,
   }),
   actions: {
+    syncAuthContext() {
+      const context = getAuthContext()
+      if (messagesOwner && messagesOwner.generation === context.generation && messagesOwner.token === context.token) return context
+      const oldRun = activeRun
+      if (oldRun && !isAuthContextCurrent(oldRun.context)) {
+        activeRun = null
+        oldRun.controller.abort()
+        void cancelRun(oldRun).catch(() => { /* old account cleanup is best effort */ })
+      }
+      this.messages = []
+      this.sending = false
+      messagesOwner = context
+      return context
+    },
     async send(message: string) {
+      const context = this.syncAuthContext()
       this.messages.push({ id: createMessageId(), role: 'user', content: message })
       this.sending = true
       const loadingMsg: MessageItem = {
@@ -81,21 +139,26 @@ export const useChatStore = defineStore('chat', {
       this.messages.push(loadingMsg)
       try {
         const res = await apiChat(message)
+        if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
         loadingMsg.content = res.data.answer
         loadingMsg.references = res.data.references
         loadingMsg.loading = false
       } catch {
+        if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
         loadingMsg.content = '抱歉,回答失败,请稍后再试。'
         loadingMsg.loading = false
         loadingMsg.error = true
         loadingMsg.retryable = true
       } finally {
-        this.sending = false
+        if (isAuthContextCurrent(context)) this.sending = false
       }
     },
 
     /** 流式发送(SSE 打字机效果):token 增量拼接 + 结束带引用来源;Agent 模式追加 tool 事件时间线 */
     async sendStream(message: string, enableWebSearch = false, enableAgent = false) {
+      const context = this.syncAuthContext()
+      if (activeRun) await this.stop()
+      if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
       if (this.sending) return
       const request: StreamRequest = { message, enableWebSearch, enableAgent }
       this.messages.push({ id: createMessageId(), role: 'user', content: message })
@@ -105,15 +168,28 @@ export const useChatStore = defineStore('chat', {
       return this.streamMessage(assistantMsg, request)
     },
 
-    /** 停止当前 SSE 请求,保留已经生成的内容 */
-    stop() {
-      if (!activeController) return false
-      activeController.abort()
+    /** Wait for backend acknowledgement before another turn can start. */
+    async stop() {
+      this.syncAuthContext()
+      const run = activeRun
+      if (!run) return false
+        try { await cancelRun(run) }
+        catch (error) {
+          if (activeRun !== run || !isAuthContextCurrent(run.context)) return false
+          throw error
+        }
+      if (activeRun !== run || !isAuthContextCurrent(run.context)) return false
+      run.assistant.stopped = true
+      run.assistant.retryable = true
+      run.assistant.loading = false
+      run.assistant.streaming = false
+      if (activeRun === run) { activeRun = null; this.sending = false }
       return true
     },
 
     /** 重新生成指定的助手回答,不重复追加用户问题 */
     async retry(messageIndex: number) {
+      this.syncAuthContext()
       if (this.sending) return
       const assistantMsg = this.messages[messageIndex]
       const userMsg = this.messages[messageIndex - 1]
@@ -131,8 +207,11 @@ export const useChatStore = defineStore('chat', {
     },
 
     async streamMessage(assistantMsg: MessageItem, request: StreamRequest) {
+      const context = this.syncAuthContext()
       const controller = new AbortController()
-      activeController = controller
+      const token = getToken()
+      const run: ActiveRun = { controller, token, reservation: reserveRun(token), assistant: assistantMsg, context }
+      activeRun = run
       this.sending = true
       assistantMsg.loading = true
       assistantMsg.streaming = false
@@ -141,13 +220,15 @@ export const useChatStore = defineStore('chat', {
       assistantMsg.retryable = false
 
       try {
+        const runId = await run.reservation
+        if (controller.signal.aborted || !isAuthContextCurrent(context)) { await cancelRun(run); throw new DOMException('Stopped', 'AbortError') }
         const resp = await fetch(SSE_URL, {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${getToken()}`,
+            Authorization: `Bearer ${token}`,
           },
-          body: JSON.stringify(request),
+          body: JSON.stringify({ ...request, runId }),
           signal: controller.signal,
         })
         if (!resp.ok || !resp.body) {
@@ -168,23 +249,35 @@ export const useChatStore = defineStore('chat', {
         const reader = resp.body.getReader()
         const decoder = new TextDecoder()
         let buffer = ''
+        let completed = false
 
         while (true) {
           const { done, value } = await reader.read()
           if (done) break
+          if (activeRun !== run || controller.signal.aborted) break
           buffer += decoder.decode(value, { stream: true })
 
           // 解析 SSE 事件(以空行分隔),兼容 LF 和 CRLF
           const events = buffer.split(/\r?\n\r?\n/)
           buffer = events.pop() || ''
           for (const evt of events) {
-            const dataLine = evt.split(/\r?\n/).find((line) => line.startsWith('data:'))
-            if (!dataLine) continue
-            const data = dataLine.slice(5).trim()
-            if (!data || data === '[DONE]') continue
+            const dataLines = evt.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+            if (dataLines.length === 0) continue
+            const data = dataLines.map((line) => line.slice(5).replace(/^ /, '')).join('\n')
+            if (data === '[DONE]') continue
             // 按事件名区分:refs 是 JSON 数组,tool 是工具轨迹 JSON,其余为 token 文本。
             // 注意 Spring SseEmitter 输出的是 "event:refs"(无空格),不能用 includes('event: refs')
-            if (/^event:\s*refs$/m.test(evt)) {
+            if (/^event:\s*run$/m.test(evt)) {
+              continue
+            } else if (/^event:\s*stopped$/m.test(evt)) {
+              assistantMsg.stopped = true
+              assistantMsg.retryable = true
+            } else if (/^event:\s*error$/m.test(evt)) {
+              assistantMsg.error = true
+              assistantMsg.retryable = true
+              if (!assistantMsg.content) assistantMsg.content = data
+            } else if (/^event:\s*refs$/m.test(evt)) {
+              completed = true
               try {
                 assistantMsg.references = JSON.parse(data)
               } catch {
@@ -205,29 +298,42 @@ export const useChatStore = defineStore('chat', {
             }
           }
         }
+        if (!completed && !assistantMsg.stopped && !assistantMsg.error && !controller.signal.aborted) {
+          throw new Error('连接中断,可重新生成回答。')
+        }
       } catch (e) {
         if (controller.signal.aborted) {
-          assistantMsg.stopped = true
+          try { await cancelRun(run); assistantMsg.stopped = true }
+          catch {
+            assistantMsg.error = true
+            assistantMsg.content += '\n\n后端停止未确认,请再次点击停止生成。'
+          }
           assistantMsg.retryable = true
         } else {
-          if (!assistantMsg.content) assistantMsg.content = '抱歉,回答失败,请稍后再试。'
+          if (!assistantMsg.content) assistantMsg.content = e instanceof Error ? e.message : '抱歉,回答失败,请稍后再试。'
           assistantMsg.error = true
           assistantMsg.retryable = true
+          try { await cancelRun(run) } catch { /* retain the stop button for retry */ }
         }
       } finally {
         assistantMsg.loading = false
         assistantMsg.streaming = false
-        this.sending = false
-        if (activeController === controller) activeController = null
+        if (activeRun === run && isAuthContextCurrent(context)) {
+          this.sending = !!run.cancelFailed
+          if (!run.cancelFailed) activeRun = null
+        }
       }
     },
 
     async clear() {
-      if (activeController) activeController.abort()
+      const context = this.syncAuthContext()
+      if (activeRun) await this.stop()
+      if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
       await apiClearChat()
+      if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
       this.messages = []
       this.sending = false
-      activeController = null
+      activeRun = null
     },
   },
 })

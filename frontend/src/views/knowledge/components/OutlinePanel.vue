@@ -1,7 +1,7 @@
 <template>
   <div class="outline-panel">
-    <el-drawer v-model="visible" :size="size" :destroy-on-close="true">
-      <template #header="{ titleId, titleClass }">
+    <el-drawer class="study-drawer" v-model="visible" :size="size" :destroy-on-close="true" :show-close="false">
+      <template #header="{ titleId, titleClass, close }">
         <div class="op-header">
           <span
             :id="titleId"
@@ -12,6 +12,14 @@
           >
             {{ fileName || t('outline.title') }}
           </span>
+          <div class="op-toolbar">
+          <div class="op-layout-switch" role="group" :aria-label="t('outline.layoutLabel')">
+            <el-button :type="studyMode === 'reading' ? 'primary' : 'default'" :aria-pressed="studyMode === 'reading'" @click="studyMode = 'reading'">{{ t('outline.readingMode') }}</el-button>
+            <el-button :type="studyMode === 'focus' ? 'primary' : 'default'" :aria-pressed="studyMode === 'focus'" @click="studyMode = 'focus'">{{ t('outline.focusMode') }}</el-button>
+          </div>
+          <div class="op-secondary-controls">
+          <AppearanceMenu />
+          <el-button v-if="studyMode === 'focus'" class="op-directory-toggle" :aria-expanded="focusDirectory" @click="focusDirectory = !focusDirectory">{{ t('outline.directory') }}</el-button>
           <el-button
             class="op-size-toggle"
             size="small"
@@ -21,6 +29,9 @@
           >
             {{ fullscreen ? t('common.halfscreen') : t('common.fullscreen') }}
           </el-button>
+          <el-button class="el-drawer__close-btn op-close" text :icon="Close" :aria-label="t('outline.closeWorkspace')" @click="close" />
+          </div>
+          </div>
         </div>
       </template>
       <div v-if="treeLoading" class="op-state">
@@ -49,8 +60,8 @@
         </el-empty>
       </div>
 
-      <div v-else class="op-body">
-        <aside class="op-tree">
+      <div v-else class="op-body" :class="{ 'is-focus': studyMode === 'focus' }">
+        <aside v-show="studyMode === 'reading' || focusDirectory" class="op-tree">
           <div class="op-tree-head">
             <span class="op-count">{{ t('outline.nodeCount', { n: totalCount }) }}</span>
             <el-button size="small" :icon="Refresh" :loading="rebuilding" @click="onRebuild">
@@ -106,6 +117,27 @@
               </div>
             </header>
 
+            <div class="op-workbench" :class="{ 'is-focus': studyMode === 'focus' }">
+              <section v-for="area in studyAreas" :key="area" class="op-study-area" :class="`op-area-${area}`" :data-area="area" :aria-label="t(area === 'source' ? 'outline.sourceChunks' : 'outline.learningArea')">
+                <template v-if="area === 'learning'">
+            <ChapterSelfCheck
+              :key="detail.id"
+              :node-id="detail.id"
+              :file-id="detail.fileId"
+              :has-sources="detail.sourceChunks.length > 0"
+              @open-source="openLearningSource"
+            />
+
+            <LearningRecordPractice
+              :key="`record-${detail.id}`"
+              :node-id="detail.id"
+              :file-id="detail.fileId"
+              :has-sources="detail.sourceChunks.length > 0"
+              @open-source="openLearningSource"
+            />
+
+                </template>
+                <template v-else>
             <div class="op-chunks">
               <div class="op-chunks-head">
                 <span class="op-chunks-title">{{ t('outline.sourceChunks') }}</span>
@@ -133,6 +165,8 @@
                 <span class="op-chunk-preview">{{ chunk.preview || t('upload.noContent') }}</span>
                 <span class="op-chunk-action">{{ t('outline.viewOriginal') }}</span>
               </button>
+            </div>                </template>
+              </section>
             </div>
           </template>
           <!-- 兜底:详情接口成功但 data=null,避免右侧整块空白无提示 -->
@@ -153,12 +187,17 @@
 </template>
 
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { useUserStore } from '@/stores/user'
 import { useI18n } from 'vue-i18n'
-import { Fold, FullScreen, Loading, Refresh } from '@element-plus/icons-vue'
+import { Close, Fold, FullScreen, Loading, Refresh } from '@element-plus/icons-vue'
 import { getOutlineNodeDetail, getOutlineTree, rebuildOutline } from '@/api/outline'
 import type { OutlineNodeDetailVO, OutlineNodeVO } from '@/api/outline'
 import FilePreview from './FilePreview.vue'
+import ChapterSelfCheck from '@/features/learning/ChapterSelfCheck.vue'
+import LearningRecordPractice from '@/features/learning/LearningRecordPractice.vue'
+import type { LearningSource } from '@/api/learning'
+import AppearanceMenu from '@/components/AppearanceMenu.vue'
 import { useDrawerSize } from '@/composables/useDrawerSize'
 
 /**
@@ -167,14 +206,21 @@ import { useDrawerSize } from '@/composables/useDrawerSize'
  * 空态语义:treeFailed / detailFailed 为"请求失败";无标题 / 无切片为"真实空",两者分开渲染。
  */
 const { t } = useI18n()
+const userStore = useUserStore()
+let alive = true
+let sessionGeneration = 0
 
 // 半屏/全屏由用户决定:桌面默认半屏、移动端默认全屏,偏好持久化、与原文预览共享
-const { fullscreen, size, toggle } = useDrawerSize('min(900px, 94vw)')
+const { fullscreen, size, toggle } = useDrawerSize('min(1360px, 96vw)')
 
 interface OutlineTreeNode extends OutlineNodeVO {
   label: string
   children: OutlineTreeNode[]
 }
+
+const studyMode = ref<'reading' | 'focus'>('reading')
+const focusDirectory = ref(false)
+const studyAreas = computed(() => studyMode.value === 'reading' ? ['source', 'learning'] : ['learning', 'source'])
 
 const visible = ref(false)
 const activeFileId = ref<number | null>(null)
@@ -225,6 +271,8 @@ function buildTree(nodes: OutlineNodeVO[]): OutlineTreeNode[] {
 }
 
 function open(file: { id: number; fileName?: string }) {
+  if (!alive) return
+  invalidateSession()
   activeFileId.value = file.id
   fileName.value = file.fileName || `#${file.id}`
   visible.value = true
@@ -232,7 +280,36 @@ function open(file: { id: number; fileName?: string }) {
   void loadTree(file.id)
 }
 
-/** 关闭/切换节点时递增序号,丢弃在途响应,避免竞态覆盖 */
+/** 每次打开都是新会话，包括关闭后重开同一文件。 */
+function invalidateSession() {
+  sessionGeneration += 1
+  treeSeq.value += 1
+  resetDetail()
+  activeFileId.value = null
+  treeData.value = []
+  totalCount.value = 0
+  treeLoading.value = false
+  treeFailed.value = false
+  rebuilding.value = false
+}
+
+function currentSession() {
+  return { generation: sessionGeneration, fileId: activeFileId.value, token: userStore.token }
+}
+
+function isCurrent(session: ReturnType<typeof currentSession>) {
+  return alive && visible.value && session.generation === sessionGeneration
+    && session.fileId === activeFileId.value && session.token === userStore.token
+}
+
+watch(visible, (open) => { if (!open) invalidateSession() }, { flush: 'sync' })
+watch(() => userStore.token, () => {
+  if (visible.value) visible.value = false
+  else invalidateSession()
+}, { flush: 'sync' })
+onBeforeUnmount(() => { alive = false; invalidateSession() })
+
+/** 切换节点时递增序号,丢弃在途响应。 */
 function resetDetail() {
   detailSeq.value += 1
   activeNodeId.value = null
@@ -242,24 +319,26 @@ function resetDetail() {
 }
 
 async function loadTree(fileId: number) {
+  const session = currentSession()
+  if (!isCurrent(session) || session.fileId !== fileId) return
   const seq = ++treeSeq.value
   treeLoading.value = true
   treeFailed.value = false
   try {
     const res = await getOutlineTree(fileId)
-    if (seq !== treeSeq.value) return
+    if (!isCurrent(session) || seq !== treeSeq.value) return
     const vo = res.data
     const nodes = (vo?.nodes || []) as OutlineNodeVO[]
     treeData.value = buildTree(nodes)
     totalCount.value = vo?.nodeCount ?? nodes.length
   } catch {
-    if (seq !== treeSeq.value) return
+    if (!isCurrent(session) || seq !== treeSeq.value) return
     treeData.value = []
     totalCount.value = 0
     treeFailed.value = true
     ElMessage.error(t('outline.loadFailed'))
   } finally {
-    if (seq === treeSeq.value) {
+    if (isCurrent(session) && seq === treeSeq.value) {
       treeLoading.value = false
     }
   }
@@ -280,7 +359,8 @@ function onNodeClick(data: OutlineTreeNode) {
 }
 
 async function loadDetail(nodeId: number | null) {
-  if (nodeId == null) return
+  const session = currentSession()
+  if (nodeId == null || !isCurrent(session)) return
   const seq = ++detailSeq.value
   activeNodeId.value = nodeId
   detailLoading.value = true
@@ -288,33 +368,35 @@ async function loadDetail(nodeId: number | null) {
   detail.value = null
   try {
     const res = await getOutlineNodeDetail(nodeId)
-    if (seq !== detailSeq.value) return
+    if (!isCurrent(session) || seq !== detailSeq.value) return
     const vo = res.data
     detail.value = vo ? { ...vo, sourceChunks: vo.sourceChunks || [] } : null
   } catch {
-    if (seq !== detailSeq.value) return
+    if (!isCurrent(session) || seq !== detailSeq.value) return
     detailFailed.value = true
     ElMessage.error(t('outline.detailFailed'))
   } finally {
-    if (seq === detailSeq.value) {
+    if (isCurrent(session) && seq === detailSeq.value) {
       detailLoading.value = false
     }
   }
 }
 
 async function onRebuild() {
-  const id = activeFileId.value
-  if (id == null || rebuilding.value) return
-  try {
-    await ElMessageBox.confirm(t('outline.rebuildConfirm'), t('outline.rebuild'), {
-      type: 'warning',
-    })
-  } catch {
-    return
-  }
+  const session = currentSession()
+  const id = session.fileId
+  if (id == null || !isCurrent(session) || rebuilding.value) return
+  // 确认框也属于本次操作，等待确认期间即锁定，避免重复确认/POST。
   rebuilding.value = true
   try {
+    try {
+      await ElMessageBox.confirm(t('outline.rebuildConfirm'), t('outline.rebuild'), { type: 'warning' })
+    } catch {
+      return
+    }
+    if (!isCurrent(session)) return
     const res = await rebuildOutline(id)
+    if (!isCurrent(session)) return
     const n = res.data ?? 0
     ElMessage.success(t('outline.rebuildSuccess', { n }))
     resetDetail()
@@ -322,7 +404,7 @@ async function onRebuild() {
   } catch {
     // 拦截器已提示
   } finally {
-    rebuilding.value = false
+    if (isCurrent(session)) rebuilding.value = false
   }
 }
 
@@ -331,6 +413,14 @@ function openSource() {
   const id = activeFileId.value ?? detail.value?.fileId ?? null
   if (id == null) return
   previewRef.value?.open({ id, fileName: fileName.value })
+}
+
+function openLearningSource(source: LearningSource) {
+  previewRef.value?.open({
+    id: source.fileId,
+    fileName: source.fileName || fileName.value,
+    locate: { content: source.content, query: '' },
+  })
 }
 
 defineExpose({ open })
@@ -557,5 +647,61 @@ defineExpose({ open })
     border-right: none;
     border-bottom: 1px solid $color-border;
   }
+}
+
+:deep(.el-drawer__header) { margin-bottom: 0; padding: 16px 20px; border-bottom: 1px solid $color-border; }
+:deep(.el-drawer__body) { padding: 20px; background: $color-bg; }
+.op-header { flex-wrap: wrap; gap: 10px; }
+.op-header-title { flex: 1 1 180px; white-space: normal; overflow: visible; overflow-wrap: anywhere; font-size: 16px; line-height: 1.7; }
+.op-layout-switch { display: flex; gap: 4px; padding: 3px; border: 1px solid $color-border; border-radius: 5px; background: $color-bg-card; }
+.op-layout-switch :deep(.el-button), .op-directory-toggle, .op-size-toggle { min-height: 44px; margin-left: 0; }
+.op-layout-switch :deep(.el-button) { padding-inline: 14px; }
+.op-body { height: auto; min-height: 100%; align-items: start; gap: 20px; }
+.op-tree { flex: 0 0 180px; position: sticky; top: 0; }
+.op-tree :deep(.el-tree-node__content) { min-height: 44px; border-radius: 5px; padding-right: 8px; }
+.op-tree :deep(.el-tree-node.is-current > .el-tree-node__content) { background: $color-primary-light; color: $color-primary; font-weight: 600; }
+.op-tree :deep(.el-tree) { background: transparent; }
+.op-node-label { line-height: 1.7; }
+.op-detail { overflow: visible; min-width: 0; }
+.op-detail-head { padding-bottom: 16px; border-bottom: 1px solid $color-border; margin-bottom: 20px; }
+.op-detail-head .op-detail-title { font-family: $font-family-display; font-weight: 600; font-size: 22px; line-height: 1.45; letter-spacing: -0.015em; color: $color-text; }
+.op-workbench { display: grid; grid-template-columns: minmax(220px, .8fr) minmax(320px, 1.2fr); gap: 20px; align-items: start; }
+.op-study-area { min-width: 0; }
+.op-workbench.is-focus { grid-template-columns: minmax(320px, 1.2fr) minmax(220px, .8fr); }
+.op-area-source { background: $color-bg-card; padding: 20px; border: 1px solid var(--app-border-light); border-radius: $radius-md; box-shadow: $shadow-card; }
+.op-area-learning :deep(.chapter-self-check) { border: 0; border-bottom: 1px solid $color-border; padding: 0 0 20px; background: transparent; }
+.op-area-learning :deep(.learning-record-practice) { border: 0; padding: 0; }
+.op-area-learning :deep(h4) { font-size: 16px; font-weight: 600; }
+.op-area-learning :deep(.el-button) { min-height: 44px; min-width: 44px; margin-left: 0; white-space: normal; height: auto; line-height: 1.5; }
+.op-area-learning :deep(.record-head), .op-area-learning :deep(.record-actions), .op-area-learning :deep(.self-check-head) { gap: 10px; }
+.op-chunk { padding: 14px 0; background: transparent; border-inline: 0; border-radius: 0; }
+.op-chunk:last-child { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
+.op-chunk .op-chunk-preview { font-size: 15px; line-height: 1.8; }
+.op-chunk .op-chunk-action { display: inline-flex; min-height: 44px; align-items: center; }
+.op-workbench.is-focus .op-area-learning :deep(.el-textarea__inner) { min-height: 210px !important; }
+@media (max-width: 1150px) { .op-tree { flex-basis: 170px; } .op-workbench, .op-workbench.is-focus { grid-template-columns: minmax(0, 1fr); gap: 20px; } }
+
+.op-header-title { flex: 1 1 190px; }
+.op-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 16px; }
+.op-secondary-controls { display: flex; align-items: center; gap: 6px; border-left: 1px solid $color-border; padding-left: 14px; }
+.op-secondary-controls :deep(.el-button) { min-width: 44px; min-height: 44px; margin: 0; }
+.op-secondary-controls .op-close { position: static; font-size: 16px; }
+@media (max-width: 768px) {
+  :deep(.el-drawer__header) { padding: 12px 14px; }
+  :deep(.el-drawer__body) { padding: 14px 12px; }
+  .op-header { gap: 8px; align-items: center; }
+  .op-toolbar { display: contents; }
+  .op-header-title { order: 1; flex: 1 1 96px; min-width: 0; font-size: 15px; font-weight: 600; line-height: 1.4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .op-secondary-controls { order: 2; border-left: 0; padding-left: 0; width: auto; flex-shrink: 0; gap: 4px; justify-content: flex-end; }
+  .op-size-toggle { display: none; }
+  .op-layout-switch { order: 3; flex: 1 0 100%; }
+  .op-layout-switch :deep(.el-button) { flex: 1; }
+  .op-directory-toggle { padding-inline: 10px; }
+  .op-tree { position: static; width: 100%; max-height: 200px; }
+  .op-detail { width: 100%; }
+  .op-detail-head .op-detail-title { font-size: 21px; }
+  .op-chunk .op-chunk-preview { font-size: 16px; }
+  .op-area-source { padding: 16px; }
+  .op-area-learning :deep(.record-question), .op-area-learning :deep(.record-saved-answer), .op-area-learning :deep(.record-reference p), .op-area-learning :deep(.record-sources p), .op-area-learning :deep(.self-check-answer p), .op-area-learning :deep(.el-textarea__inner) { font-size: 16px; }
 }
 </style>

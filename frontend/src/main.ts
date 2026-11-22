@@ -5,6 +5,9 @@ import App from './App.vue'
 import i18n from './i18n'
 import router from './router'
 import './styles/global.scss'
+import { initializeTheme } from './composables/useTheme'
+
+initializeTheme()
 
 const app = createApp(App)
 

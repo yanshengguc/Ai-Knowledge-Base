@@ -48,12 +48,12 @@ export interface AdminUserCreateDTO {
   role?: AdminRole
 }
 
-export function getAdminOverview() {
-  return request.get<unknown, Result<AdminOverview>>('/admin/overview')
+export function getAdminOverview(signal?: AbortSignal) {
+  return request.get<unknown, Result<AdminOverview>>('/admin/overview', { signal })
 }
 
-export function getAdminUsers(params: { page: number; size: number; keyword?: string }) {
-  return request.get<unknown, Result<AdminUserPage>>('/admin/users', { params })
+export function getAdminUsers(params: { page: number; size: number; keyword?: string }, signal?: AbortSignal) {
+  return request.get<unknown, Result<AdminUserPage>>('/admin/users', { params, signal })
 }
 
 // ===== B-116 写操作 =====

@@ -15,6 +15,7 @@ const router = createRouter({
         { path: 'knowledge/:id', name: 'knowledge-detail', component: () => import('@/views/knowledge/Detail.vue') },
         { path: 'tree', name: 'knowledge-tree', component: () => import('@/views/knowledge/Tree.vue') },
         { path: 'graph', name: 'knowledge-graph', component: () => import('@/views/knowledge/Graph.vue') },
+        { path: 'review', name: 'learning-review', component: () => import('@/views/learning/Review.vue') },
         { path: 'chat', name: 'chat', component: () => import('@/views/chat/Chat.vue') },
         {
           path: 'admin',

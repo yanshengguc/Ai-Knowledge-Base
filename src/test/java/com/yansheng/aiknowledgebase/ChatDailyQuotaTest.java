@@ -3,6 +3,7 @@ package com.yansheng.aiknowledgebase;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.ChatQuotaService;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -21,6 +22,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 豁免用户(作者本人)不限额;多条记录跨行聚合后一起算(SUM 口径,不是单条)。
  * 数据走真实 MySQL(token_usage 插入 + 测后按 user_id 清理),不走 mock。
  */
+@Tag("integration")
 @SpringBootTest
 @ActiveProfiles("local")
 @TestPropertySource(properties = {

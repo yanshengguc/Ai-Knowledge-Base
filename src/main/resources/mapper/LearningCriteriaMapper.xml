@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yansheng.aiknowledgebase.mapper.LearningCriteriaMapper">
+    <select id="schemaAvailable" resultType="boolean">
+        SELECT
+        (SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema=DATABASE() AND table_name='learning_question_criteria')=2
+        AND (SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema=DATABASE() AND table_name='learning_question_criteria' AND CASE
+           WHEN column_name='record_id' THEN data_type='bigint' AND is_nullable='NO'
+             AND column_type NOT LIKE '%unsigned%' AND extra NOT LIKE '%auto_increment%'
+           WHEN column_name='criteria' THEN data_type='json' AND is_nullable='NO'
+           ELSE FALSE END)=2
+        AND EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
+                    AND table_name='learning_question_criteria' AND engine='InnoDB')
+        AND (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE()
+             AND table_name='learning_question_criteria' AND index_name='PRIMARY')=1
+        AND EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE()
+                    AND table_name='learning_question_criteria' AND index_name='PRIMARY'
+                    AND column_name='record_id' AND sub_part IS NULL)
+        AND (SELECT COUNT(*) FROM information_schema.key_column_usage WHERE table_schema=DATABASE()
+             AND table_name='learning_question_criteria' AND referenced_table_name IS NOT NULL)=1
+        AND EXISTS (SELECT 1 FROM information_schema.key_column_usage k
+                    JOIN information_schema.referential_constraints r
+                      ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name
+                    WHERE k.table_schema=DATABASE() AND k.referenced_table_schema=DATABASE()
+                      AND k.table_name='learning_question_criteria' AND k.column_name='record_id'
+                      AND k.referenced_table_name='learning_record' AND k.referenced_column_name='id'
+                      AND r.delete_rule='CASCADE')
+    </select>
+    <sql id="ownedJoins">
+        JOIN knowledge_file f ON f.id=r.file_id JOIN knowledge k ON k.id=f.knowledge_id
+    </sql>
+    <sql id="ownedScope">r.user_id=#{userId} AND k.user_id=#{userId}</sql>
+    <insert id="insert">
+        INSERT INTO learning_question_criteria (record_id,criteria)
+        SELECT r.id,#{criteria} FROM learning_record r <include refid="ownedJoins"/>
+        WHERE r.id=#{recordId} AND <include refid="ownedScope"/>
+    </insert>
+    <select id="selectByRecord" resultType="string">
+        SELECT c.criteria FROM learning_question_criteria c JOIN learning_record r ON r.id=c.record_id
+        <include refid="ownedJoins"/>
+        WHERE c.record_id=#{recordId} AND <include refid="ownedScope"/>
+    </select>
+</mapper>

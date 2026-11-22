@@ -11,6 +11,7 @@ import com.yansheng.aiknowledgebase.vo.KnowledgeDetailVO;
 import com.yansheng.aiknowledgebase.vo.KnowledgeVO;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
  * 权限隔离回归测试(P1 列表 / P2 详情 / P3 更新 / P4 删除)
  * 验证 2026-08-17 越权修复真实生效,断言数据正确性而不只是"抛没抛异常"
  */
+@Tag("integration")
 @SpringBootTest
 @ActiveProfiles("local")
 class KnowledgeAccessControlTest {

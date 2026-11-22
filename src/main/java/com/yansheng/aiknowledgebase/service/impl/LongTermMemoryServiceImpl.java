@@ -2,6 +2,8 @@ package com.yansheng.aiknowledgebase.service.impl;
 
 import com.aliyun.dashvector.DashVectorClient;
 import com.aliyun.dashvector.DashVectorCollection;
+import com.aliyun.dashvector.common.ErrorCode;
+import com.aliyun.dashvector.models.requests.CreateCollectionRequest;
 import com.aliyun.dashvector.models.CollectionMeta;
 import com.aliyun.dashvector.models.Doc;
 import com.aliyun.dashvector.models.DocOpResult;
@@ -12,6 +14,9 @@ import com.aliyun.dashvector.models.requests.QueryDocRequest;
 import com.aliyun.dashvector.models.responses.Response;
 import com.yansheng.aiknowledgebase.service.EmbeddingService;
 import com.yansheng.aiknowledgebase.service.LongTermMemoryService;
+import com.yansheng.aiknowledgebase.service.DurableMemoryService;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.yansheng.aiknowledgebase.service.VectorCollectionInitializer;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -36,9 +41,11 @@ import java.util.Map;
 public class LongTermMemoryServiceImpl implements LongTermMemoryService {
 
     private static final String COLLECTION_NAME = "long_term_memory";
-    /** 知识库向量集合(用于对齐向量维度) */
-    private static final String SOURCE_COLLECTION = "knowledge_chunk_vector";
-    private static final int DEFAULT_DIMENSION = 1536;
+    /** SDK按秒递减的轮询预算，不包含RPC耗时，不是精确墙钟deadline。 */
+    private static final int CREATE_TIMEOUT_SECONDS = 30;
+
+    @Value("${spring.ai.dashscope.embedding.options.dimensions}")
+    private int embeddingDimensions;
 
     @Value("${dashvector.api-key}")
     private String apiKey;
@@ -61,6 +68,12 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
     @Value("${memory.governance.content-max-length:200}")
     private int contentMaxLength;
 
+    @Value("${memory.persistence.enabled:false}")
+    private boolean persistenceEnabled;
+    private DurableMemoryService durableMemoryService;
+    @Autowired(required=false)
+    public void setDurableMemoryService(DurableMemoryService service) { this.durableMemoryService=service; }
+
     private final EmbeddingService embeddingService;
 
     private DashVectorClient client;
@@ -72,29 +85,48 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
 
     @PostConstruct
     public void init() {
+        collection = null;
+        client = null;
+        if (persistenceEnabled) return; // Durable mode is lazy and never initializes the legacy collection.
+        if (embeddingDimensions <= 0) {
+            log.error("长期记忆初始化停用：embedding dimensions必须为正数");
+            return;
+        }
         try {
-            client = new DashVectorClient(apiKey, endpoint);
-            Response<CollectionMeta> meta = client.describe(COLLECTION_NAME);
-            if (!meta.isSuccess()) {
-                // 集合不存在 → 按知识库集合维度创建
-                int dimension = DEFAULT_DIMENSION;
-                Response<CollectionMeta> src = client.describe(SOURCE_COLLECTION);
-                if (src.isSuccess() && src.getOutput() != null) {
-                    dimension = src.getOutput().getDimension();
+            DashVectorClient candidateClient = new DashVectorClient(apiKey, endpoint);
+            Response<CollectionMeta> described = candidateClient.describe(COLLECTION_NAME);
+            if (described == null) throw new IllegalStateException("长期记忆集合状态无法确认");
+            if (described.isSuccess()) {
+                VectorCollectionInitializer.requireReady(described.getOutput(), embeddingDimensions);
+            } else if (described.getCode() == ErrorCode.INEXISTENT_COLLECTION.getCode()) {
+                Response<Void> created = candidateClient.create(CreateCollectionRequest.builder()
+                        .name(COLLECTION_NAME).dimension(embeddingDimensions).timeout(CREATE_TIMEOUT_SECONDS).build());
+                if (created == null || !created.isSuccess()) {
+                    throw new IllegalStateException("长期记忆集合创建失败或结果未知");
                 }
-                client.create(COLLECTION_NAME, dimension);
-                log.info("长期记忆集合已创建: {}, dimension={}", COLLECTION_NAME, dimension);
+            } else {
+                throw new IllegalStateException("长期记忆集合查询失败，code=" + described.getCode());
             }
-            collection = client.get(COLLECTION_NAME);
+            DashVectorCollection candidate = VectorCollectionInitializer.requireReady(
+                    candidateClient.get(COLLECTION_NAME), embeddingDimensions);
+            client = candidateClient;
+            collection = candidate;
+            log.info("长期记忆集合已就绪: {}, dimension={}", COLLECTION_NAME, embeddingDimensions);
         } catch (Exception e) {
-            // 供应商不可用时不阻断启动,记忆读写已有各自的 try/catch 降级
+            // 初始化失败保持null，读写在embedding之前停用；不自动重试、删除或迁移。
             log.error("长期记忆向量库初始化失败(降级启动,记忆功能停用): {}", e.getMessage());
         }
     }
 
     @Override
     public void remember(Long userId, String content) {
-        if (userId == null || content == null || content.isBlank()) {
+        if (persistenceEnabled) {
+            if (durableMemoryService==null) { log.warn("持久记忆依赖不可用，未接受正文"); return; }
+            try { durableMemoryService.accept(userId,content); }
+            catch(Exception unavailable) { log.warn("持久记忆正文未接受或处理未确认: {}",unavailable.getClass().getSimpleName()); }
+            return;
+        }
+        if (collection == null || userId == null || content == null || content.isBlank()) {
             return;
         }
         // 摘要压缩:存储层兜底截断,无论调用方传多长,单条记忆不超上限
@@ -250,7 +282,11 @@ public class LongTermMemoryServiceImpl implements LongTermMemoryService {
 
     @Override
     public List<String> recall(Long userId, String query, int topK) {
-        if (userId == null || query == null || query.isBlank()) {
+        if (persistenceEnabled) {
+            if(durableMemoryService==null)return new ArrayList<>();
+            try{return durableMemoryService.recall(userId,query,topK);}catch(Exception unavailable){return new ArrayList<>();}
+        }
+        if (collection == null || userId == null || query == null || query.isBlank()) {
             return new ArrayList<>();
         }
         try {

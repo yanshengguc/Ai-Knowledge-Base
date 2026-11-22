@@ -78,7 +78,8 @@ class OutlineIndexServiceTest {
         fileMapper = mock(FileMapper.class);
         knowledgeMapper = mock(KnowledgeMapper.class);
         ossService = mock(OssService.class);
-        service = new OutlineIndexServiceImpl(outlineMapper, chunkMapper, fileMapper, knowledgeMapper, ossService);
+        service = new OutlineIndexServiceImpl(outlineMapper, chunkMapper, fileMapper, knowledgeMapper, ossService,
+                mock(org.springframework.transaction.PlatformTransactionManager.class));
         when(outlineMapper.insertNodes(anyList())).thenAnswer(inv -> {
             List<OutlineNodeEntity> nodes = inv.getArgument(0);
             long id = 0;

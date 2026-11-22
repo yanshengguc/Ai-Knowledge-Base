@@ -71,8 +71,8 @@ public class DocumentServiceImpl implements DocumentService {
                 chunks.size());
 
         // 向量化入库:切片 → Embedding → DashVector
-        // 说明:indexChunks 内部不加事务(外部网络调用),单 chunk 失败已 catch;
-        // 整体失败会向上抛,由 FileServiceImpl 置文件状态 FAILED(数据不完整,语义正确)
+        // indexChunks 不加跨外部调用事务；任一切片最终失败或回读不完整都会抛错。
+        // File/Knowledge入口据此记录FAILED并保留已保存chunks。
         indexingService.indexChunks(fileId, chunkEntities);
 
         log.info("向量化入库完成,fileId={},chunkCount={}",
@@ -95,6 +95,8 @@ public class DocumentServiceImpl implements DocumentService {
         indexingService.indexChunks(fileId, chunkEntities);
 
         log.info("笔记索引完成,fileId={},chunkCount={}", fileId, chunkEntities.size());
+        // Online notes are Markdown too; index their original text before it is lost in overlapping chunks.
+        indexOutline(fileId, text);
     }
 
     /**
@@ -106,6 +108,10 @@ public class DocumentServiceImpl implements DocumentService {
         if (fileName == null || !fileName.toLowerCase().endsWith(".md")) {
             return;
         }
+        indexOutline(fileId, text);
+    }
+
+    private void indexOutline(Long fileId, String text) {
         try {
             int nodeCount = outlineIndexService.indexFile(fileId, text);
             log.info("Outline 导航层完成,fileId={},nodeCount={}", fileId, nodeCount);

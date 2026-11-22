@@ -1,5 +1,6 @@
 package com.yansheng.aiknowledgebase.service.impl;
 
+import com.yansheng.aiknowledgebase.entity.FileEntity;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.mapper.OutlineMapper;
@@ -12,6 +13,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
@@ -24,6 +27,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
@@ -33,7 +37,7 @@ public class RetrievalServiceImpl implements RetrievalService {
 
     private static final Logger log = LoggerFactory.getLogger(RetrievalServiceImpl.class);
 
-    /** 检索结果缓存 TTL:知识库查询是典型读多写少,短 TTL + 上传失效双保险 */
+    /** 旧 generation 的结果不再被新请求使用,由短 TTL 回收。 */
     private static final long RESULT_CACHE_TTL_MINUTES = 5;
 
     /**
@@ -88,18 +92,16 @@ public class RetrievalServiceImpl implements RetrievalService {
     @Override
     public List<SearchResult> retrieveTopK(String queryText) {
         // 缓存:同用户 + 同问题(归一化)直接命中,省去重复的 embedding/检索/重排开销
-        String cacheKey = resultCacheKey(queryText);
+        Long userId = UserContext.getUserId();
+        String cacheKey = resultCacheKey(userId, queryText);
         List<SearchResult> cached = readCache(cacheKey);
-        if (cached != null) {
+        if (cached != null && fillFileNames(cached, userId)) {
             log.info("检索缓存命中, key={}", cacheKey);
-            // 旧缓存条目无 fileName(字段后加),命中也补一遍,引用面板不退化为"资料 N"
-            fillFileNames(cached);
             return cached;
         }
 
         // 1. 粗召回(向量检索,多召回一些留给重排)
         //    多用户隔离:web 请求带用户上下文时,只在该用户拥有的文件范围内召回(防横向越权)
-        Long userId = UserContext.getUserId();
         List<SearchResult> rawResults;
         try {
             rawResults = (userId != null)
@@ -177,7 +179,7 @@ public class RetrievalServiceImpl implements RetrievalService {
             }
         }
 
-        fillFileNames(finalResults);
+        fillFileNames(finalResults, null);
         writeCache(cacheKey, finalResults);
         return finalResults;
     }
@@ -310,10 +312,10 @@ public class RetrievalServiceImpl implements RetrievalService {
     private record TreeBoostResult(List<SearchResult> pool, Set<Long> anchorChunkIds) {
     }
 
-    /** 填充引用元数据(文件名 + 切片序号);批量点查,topK 规模下至多一两条 SQL */
-    private void fillFileNames(List<SearchResult> results) {
-        if (results == null || results.isEmpty()) return;
-        Map<Long, String> nameCache = new LinkedHashMap<>();
+    /** 填充引用元数据。缓存结果必须逐项确认文件仍属于该用户；新召回的文件名允许降级。 */
+    private boolean fillFileNames(List<SearchResult> results, Long cacheOwner) {
+        if (results == null || results.isEmpty()) return true;
+        Map<Long, FileEntity> files = new LinkedHashMap<>();
         // chunkIndex 补齐:向量检索(DashVector)不回传 chunk_index,按 chunkId 批量查库补齐
         List<Long> missingIndex = results.stream()
                 .filter(r -> r.getChunkId() != null && r.getChunkIndex() == null)
@@ -332,18 +334,20 @@ public class RetrievalServiceImpl implements RetrievalService {
             }
         }
         for (SearchResult r : results) {
-            if (r.getFileId() == null || nameCache.containsKey(r.getFileId())) continue;
+            if (r.getFileId() == null || files.containsKey(r.getFileId())) continue;
             try {
-                com.yansheng.aiknowledgebase.entity.FileEntity f = fileMapper.selectById(r.getFileId());
-                nameCache.put(r.getFileId(), f != null ? f.getFileName() : null);
+                files.put(r.getFileId(), fileMapper.selectById(r.getFileId()));
             } catch (Exception e) {
                 log.warn("填充引用文件名失败, fileId={}", r.getFileId());
-                nameCache.put(r.getFileId(), null);
+                files.put(r.getFileId(), null);
             }
         }
         for (SearchResult r : results) {
-            if (r.getFileId() != null) r.setFileName(nameCache.get(r.getFileId()));
+            FileEntity file = files.get(r.getFileId());
+            if (cacheOwner != null && (file == null || !cacheOwner.equals(file.getUserId()))) return false;
+            if (r.getFileId() != null) r.setFileName(file == null ? null : file.getFileName());
         }
+        return true;
     }
 
     @Override
@@ -351,29 +355,60 @@ public class RetrievalServiceImpl implements RetrievalService {
         if (userId == null) {
             return;
         }
+        // REQUIRED 可能参与外层事务:仅实际提交后切换版本,回滚不改变缓存可见性。
+        if (TransactionSynchronizationManager.isActualTransactionActive()
+                && TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override public void afterCommit() { advanceGeneration(userId); }
+            });
+        } else {
+            advanceGeneration(userId);
+        }
+    }
+
+    private void advanceGeneration(Long userId) {
         try {
-            Set<String> keys = redisTemplate.keys("retrieval:" + userId + ":*");
-            if (keys != null && !keys.isEmpty()) {
-                redisTemplate.delete(keys);
-                log.info("已失效用户检索缓存, userId={}, count={}", userId, keys.size());
-            }
+            redisTemplate.opsForValue().set(generationKey(userId), UUID.randomUUID().toString());
+            log.info("已失效用户检索缓存, userId={}", userId);
         } catch (Exception e) {
             // 失效失败不影响主流程:短 TTL 会自动过期兜底
             log.warn("检索缓存失效失败, userId={}, error={}", userId, e.getMessage());
         }
     }
 
-    private String resultCacheKey(String queryText) {
-        Long userId = UserContext.getUserId();
+    private String resultCacheKey(Long userId, String queryText) {
+        if (userId == null) return null;
+        String generation;
+        try {
+            Object current = redisTemplate.opsForValue().get(generationKey(userId));
+            if (current == null) {
+                String candidate = UUID.randomUUID().toString();
+                // 无 TTL;随机版本防止逐 key 淘汰后重新引用仍存活的旧结果。
+                if (Boolean.TRUE.equals(redisTemplate.opsForValue().setIfAbsent(generationKey(userId), candidate))) {
+                    current = candidate;
+                } else {
+                    current = redisTemplate.opsForValue().get(generationKey(userId));
+                }
+            }
+            if (!(current instanceof String value) || value.isBlank()) return null;
+            generation = value;
+        } catch (Exception e) {
+            log.warn("检索缓存版本不可用,本次绕过缓存: userId={}, error={}", userId, e.getMessage());
+            return null;
+        }
         String normalized = queryText == null ? "" : queryText.trim().toLowerCase();
         // 树开关状态并入 key:翻转 tree-boost 后 5min TTL 内不会命中旧排序的缓存
-        return "retrieval:" + userId + ":tb=" + (treeBoostEnabled ? "1" : "0") + ":" + md5(normalized);
+        // 请求全程持有同一个版本 key;迟到回写只进入旧版本,不污染失效后的新请求。
+        return "retrieval:" + userId + ":g=" + generation + ":tb=" + (treeBoostEnabled ? "1" : "0") + ":" + md5(normalized);
     }
 
+    private String generationKey(Long userId) { return "retrieval:generation:" + userId; }
+
     private List<SearchResult> readCache(String key) {
+        if (key == null) return null;
         try {
             Object value = redisTemplate.opsForValue().get(key);
-            if (value instanceof List<?> list) {
+            if (value instanceof List<?> list && list.stream().allMatch(SearchResult.class::isInstance)) {
                 return (List<SearchResult>) list;
             }
         } catch (Exception e) {
@@ -384,6 +419,7 @@ public class RetrievalServiceImpl implements RetrievalService {
     }
 
     private void writeCache(String key, List<SearchResult> results) {
+        if (key == null) return;
         try {
             redisTemplate.opsForValue().set(key, results, RESULT_CACHE_TTL_MINUTES, TimeUnit.MINUTES);
         } catch (Exception e) {

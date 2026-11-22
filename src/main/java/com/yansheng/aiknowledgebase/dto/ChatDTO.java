@@ -2,6 +2,10 @@ package com.yansheng.aiknowledgebase.dto;
 
 public class ChatDTO {
     private String message;
+    private String runId;
+
+    public String getRunId() { return runId; }
+    public void setRunId(String runId) { this.runId = runId; }
 
     /**
      * 是否启用联网搜索(前端"🌐联网"开关控制,用户显式授权)

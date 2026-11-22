@@ -1,6 +1,11 @@
 package com.yansheng.aiknowledgebase.service.impl;
 
 import com.yansheng.aiknowledgebase.entity.ChatResponse;
+import com.yansheng.aiknowledgebase.common.chat.ChatRun;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import org.reactivestreams.Subscription;
+import reactor.core.publisher.BaseSubscriber;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.service.ChatService;
 import com.yansheng.aiknowledgebase.service.ConversationHistoryService;
@@ -111,84 +116,126 @@ public class ChatServiceImpl implements ChatService {
                           java.util.function.Consumer<String> onToken,
                           java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone,
                           boolean enableWebSearch) {
-        // 1. 检索 + 历史 + 长期记忆 + Prompt(与 ask 相同)
-        ChatContext ctx = buildChatContext(userId, question);
-        List<com.yansheng.aiknowledgebase.entity.SearchResult> searchResults = ctx.searchResults();
-        String prompt = ctx.prompt();
-        if (enableWebSearch) {
-            prompt = appendWebSearchContext(prompt, question);
-        }
-
-        // 2. 先落 user 消息再开始生成:流中断时历史不会出现"有答无问"
-        historyService.append(userId, "user", question);
-
-        // 3. 流式生成:逐 token 推给前端,收集完整答案(流结束回调记录 token 用量)
-        StringBuilder fullAnswer = new StringBuilder();
-        generationService.generateStream(prompt,
-                        (p, c) -> tokenUsageService.recordChat(userId, p, c))
-                .subscribe(
-                token -> {
-                    fullAnswer.append(token);
-                    onToken.accept(token);
-                },
-                error -> {
-                    // 流中断:已收集部分保存到历史,避免整轮丢失
-                    if (fullAnswer.length() > 0) {
-                        historyService.append(userId, "assistant", fullAnswer.toString());
-                    }
-                    log.error("流式生成失败,userId={}", userId, error);
-                    // 失败也要发结束信号:onDone 负责 complete SSE,不发前端会挂到超时
-                    onDone.accept(searchResults);
-                },
-                () -> {
-                    // 4. 完成:保存 assistant 到历史 + 写入长期记忆
-                    historyService.append(userId, "assistant", fullAnswer.toString());
-                    String memoryContent = "用户问过：" + question + "\n回答要点：" +
-                            (fullAnswer.length() > 100 ? fullAnswer.substring(0, 100) : fullAnswer.toString());
-                    longTermMemoryService.remember(userId, memoryContent);
-                    onDone.accept(searchResults);
-                }
-        );
+        streamAsk(userId, question, onToken, onDone, enableWebSearch, new ChatRun());
     }
 
+    @Override
+    public void streamAsk(Long userId, String question, java.util.function.Consumer<String> onToken,
+                          java.util.function.Consumer<List<SearchResult>> onDone,
+                          boolean enableWebSearch, ChatRun run) {
+        run.checkActive();
+        ChatContext ctx = buildChatContext(userId, question, run);
+        String prompt = ctx.prompt();
+        if (enableWebSearch) prompt = appendWebSearchContext(prompt, question);
+        run.checkActive();
+        StringBuilder fullAnswer = new StringBuilder();
+        beginTurn(userId, question, fullAnswer, run);
+        CountDownLatch settled = new CountDownLatch(1);
+        BaseSubscriber<String> subscriber = new BaseSubscriber<>() {
+            @Override protected void hookOnSubscribe(Subscription subscription) { requestUnbounded(); }
+            @Override protected void hookOnNext(String token) {
+                run.commit(() -> { fullAnswer.append(token); onToken.accept(token); });
+            }
+            @Override protected void hookOnError(Throwable error) {
+                try {
+                    if (error instanceof CancellationException || Thread.currentThread().isInterrupted()) {
+                        run.cancel();
+                    } else {
+                        log.error("流式生成失败,userId={}", userId, error);
+                        run.finish(() -> {
+                            if (!fullAnswer.isEmpty()) historyService.append(userId, "assistant", fullAnswer.toString());
+                            onDone.accept(ctx.searchResults());
+                        });
+                    }
+                } catch (CancellationException ignored) { run.cancel(); }
+                finally { settled.countDown(); }
+            }
+            @Override protected void hookOnComplete() {
+                try { finishTurn(userId, question, fullAnswer.toString(), ctx.searchResults(), onDone, run); }
+                catch (CancellationException ignored) { run.cancel(); }
+                finally { settled.countDown(); }
+            }
+        };
+        // Register before subscribe: cancellation while the upstream connection opens is not lost.
+        run.onCancel(() -> { subscriber.dispose(); settled.countDown(); });
+        run.checkActive();
+        generationService.generateStream(prompt, (p, c) -> tokenUsageService.recordChat(userId, p, c)).subscribe(subscriber);
+        try { settled.await(); }
+        catch (InterruptedException interrupted) { run.cancel(); Thread.currentThread().interrupt(); }
+    }
+
+    private void beginTurn(Long userId, String question, StringBuilder partial, ChatRun run) {
+        run.commit(() -> {
+            historyService.append(userId, "user", question);
+            run.onCancel(() -> historyService.append(userId, "assistant", partial + "\n\n[用户已停止生成]"));
+        });
+    }
+
+    private void finishTurn(Long userId, String question, String answer, List<SearchResult> refs,
+                            java.util.function.Consumer<List<SearchResult>> onDone, ChatRun run) {
+        run.checkActive();
+        // A memory write already in progress cannot be undone; cancelled generation never starts one.
+        String memory = "用户问过：" + question + "\n回答要点：" + answer.substring(0, Math.min(100, answer.length()));
+        longTermMemoryService.remember(userId, memory);
+        run.finish(() -> {
+            historyService.append(userId, "assistant", answer);
+            onDone.accept(refs);
+        });
+    }
     @Override
     public void streamAskWithAgent(Long userId, String question,
                                    java.util.function.Consumer<String> onToken,
                                    java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool,
                                    java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone) {
+        streamAskWithAgent(userId, question, onToken, onTool, onDone, new ChatRun());
+    }
+
+    @Override
+    public void streamAskWithAgent(Long userId, String question, java.util.function.Consumer<String> onToken,
+                                   java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool,
+                                   java.util.function.Consumer<List<SearchResult>> onDone, ChatRun run) {
+        run.checkActive();
         // 与快速路径同一段前置:检索 + 历史 + 长期记忆 + Prompt(保证两条模式上下文一致)
-        ChatContext ctx = buildChatContext(userId, question);
+        ChatContext ctx = buildChatContext(userId, question, run);
         List<com.yansheng.aiknowledgebase.entity.SearchResult> searchResults = ctx.searchResults();
         String prompt = ctx.prompt();
 
-        historyService.append(userId, "user", question);
+        StringBuilder partial = new StringBuilder();
+        beginTurn(userId, question, partial, run);
 
         // ReAct 循环(非流式执行,工具轨迹实时回调);失败容错与快速路径口径一致:部分结果也收尾,不让 SSE 挂死
         String answer;
         try {
-            answer = functionCallingService.execute(userId, prompt, onTool);
+            answer = functionCallingService.execute(userId, prompt, onTool, run);
+        } catch (CancellationException cancelled) {
+            run.cancel();
+            return;
         } catch (Exception e) {
+            if (Thread.currentThread().isInterrupted() || "stopped".equals(run.status())) {
+                run.cancel();
+                return;
+            }
             log.error("Agent 模式执行失败,userId={}", userId, e);
             answer = "抱歉,Agent 模式执行出错,请稍后重试或关闭 Agent 开关使用普通模式。";
         }
 
-        historyService.append(userId, "assistant", answer);
-        String memoryContent = "用户问过：" + question + "\n回答要点：" +
-                (answer.length() > 100 ? answer.substring(0, 100) : answer);
-        longTermMemoryService.remember(userId, memoryContent);
-
-        onToken.accept(answer);
-        onDone.accept(searchResults);
+        String output = answer;
+        run.commit(() -> { partial.append(output); onToken.accept(output); });
+        finishTurn(userId, question, answer, searchResults, onDone, run);
     }
 
     /**
      * 抽出快速路径与 Agent 路径共用的前置:检索 + 历史 + 长期记忆 + 拼 Prompt。
      * 抽取前后行为逐字等价(语句顺序与副作用均不变);web 搜索追加与 user 消息落库仍留在各自调用点。
      */
-    private ChatContext buildChatContext(Long userId, String question) {
+    private ChatContext buildChatContext(Long userId, String question, ChatRun run) {
+        run.checkActive();
         List<SearchResult> searchResults = retrievalService.retrieveTopK(question);
+        run.checkActive();
         List<Map<String, String>> history = historyService.getHistory(userId);
+        run.checkActive();
         List<String> memories = longTermMemoryService.recall(userId, question, 3);
+        run.checkActive();
         String prompt = promptService.buildChatPrompt(question, searchResults, history, memories);
         return new ChatContext(searchResults, prompt);
     }

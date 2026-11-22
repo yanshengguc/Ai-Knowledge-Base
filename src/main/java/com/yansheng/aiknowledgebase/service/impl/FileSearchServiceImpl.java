@@ -94,7 +94,7 @@ public class FileSearchServiceImpl implements FileSearchService {
             results = List.of();
         }
 
-        // 按 fileId 去重(一个文件的多个chunk可能都命中),保留最高分
+        // 按 fileId 去重(一个文件的多个chunk可能都命中),距离分数越小越相关
         Map<Long, SearchResult> bestByFile = new LinkedHashMap<>();
         for (SearchResult r : results) {
             Long fileId = r.getFileId();
@@ -102,7 +102,7 @@ public class FileSearchServiceImpl implements FileSearchService {
                 continue;
             }
             SearchResult prev = bestByFile.get(fileId);
-            if (prev == null || r.getScore() > prev.getScore()) {
+            if (prev == null || r.getScore() < prev.getScore()) {
                 bestByFile.put(fileId, r);
             }
         }

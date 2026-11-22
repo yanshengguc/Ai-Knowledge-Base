@@ -1,6 +1,8 @@
 package com.yansheng.aiknowledgebase.service.impl;
 
 import com.yansheng.aiknowledgebase.exception.BusinessException;
+import com.yansheng.aiknowledgebase.exception.IndexingFailureException;
+import com.yansheng.aiknowledgebase.service.FileOperationClaims;
 import com.yansheng.aiknowledgebase.common.RedisKey;
 import com.yansheng.aiknowledgebase.dto.KnowledgeAddDTO;
 import com.yansheng.aiknowledgebase.dto.KnowledgeUpdateDTO;
@@ -14,6 +16,7 @@ import com.yansheng.aiknowledgebase.mapper.FileMapper;
 import com.yansheng.aiknowledgebase.mapper.KnowledgeMapper;
 import com.yansheng.aiknowledgebase.service.DocumentService;
 import com.yansheng.aiknowledgebase.service.KnowledgeService;
+import com.yansheng.aiknowledgebase.service.RetrievalService;
 import com.yansheng.aiknowledgebase.service.VectorStoreService;
 import com.yansheng.aiknowledgebase.utils.UserContext;
 import com.yansheng.aiknowledgebase.vo.KnowledgeDetailVO;
@@ -22,6 +25,7 @@ import com.yansheng.aiknowledgebase.vo.KnowledgeVO;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Service;
 
@@ -39,6 +43,15 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     private final ChunkMapper chunkMapper;
     private final VectorStoreService vectorStoreService;
     private final DocumentService documentService;
+    private RetrievalService retrievalService;
+
+    private FileOperationClaims fileOperations;
+    @Autowired public void setFileOperations(FileOperationClaims claims) { this.fileOperations=claims; }
+    /** Required in Spring; preserves the existing constructor for standalone callers. */
+    @Autowired
+    public void setRetrievalService(RetrievalService retrievalService) {
+        this.retrievalService = retrievalService;
+    }
     @Getter
     private final RedisTemplate<String, Object> redisTemplate;
     private final Random random = new Random();
@@ -60,6 +73,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
         this.knowledgeMapper = knowledgeMapper;
         this.fileMapper = fileMapper;
+        this.fileOperations = new FileOperationClaims(fileMapper,null);
         this.chunkMapper = chunkMapper;
         this.vectorStoreService = vectorStoreService;
         this.documentService = documentService;
@@ -300,30 +314,37 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
     @Override
     public void updateKnowledge(Long id, KnowledgeUpdateDTO dto) {
-KnowledgeEntity knowledgeEntity = knowledgeMapper.selectById(id);
+        if (dto == null || dto.getTitle() == null || dto.getTitle().trim().isEmpty()) {
+            throw new BusinessException("标题不能为空");
+        }
+        if (dto.getContent() == null || dto.getContent().trim().isEmpty()) {
+            throw new BusinessException("内容不能为空");
+        }
+        String title = sanitizeTitle(dto.getTitle());
+        if (title.isEmpty()) {
+            throw new BusinessException("标题不能为空");
+        }
+
+        KnowledgeEntity knowledgeEntity = knowledgeMapper.selectById(id);
 
         UserEntity userEntity = UserContext.get();
-if(knowledgeEntity ==null){
-
-    throw new BusinessException("不存在");
-    }
-else if (!userEntity.getUsername().equals(knowledgeEntity.getAuthor())){
-    throw new BusinessException("权限不足");
+        if (knowledgeEntity == null) {
+            throw new BusinessException("不存在");
+        } else if (userEntity == null || userEntity.getUsername() == null
+                || !userEntity.getUsername().equals(knowledgeEntity.getAuthor())) {
+            throw new BusinessException("权限不足");
+        } else {
+            knowledgeEntity.setTitle(title);
+            knowledgeEntity.setCategory(dto.getCategory());
+            knowledgeEntity.setContent(dto.getContent());
+            LocalDateTime now = LocalDateTime.now();
+            knowledgeEntity.setUpdateTime(now);
         }
-    else {
-
-    knowledgeEntity.setTitle(sanitizeTitle(dto.getTitle()));
-    knowledgeEntity.setCategory(dto.getCategory());
-    knowledgeEntity.setContent(dto.getContent());
-    LocalDateTime now = LocalDateTime.now();
-    knowledgeEntity.setUpdateTime(now);
-
-    }
-    int rows=knowledgeMapper.update(knowledgeEntity);
-    if(rows<=0){
-        throw new BusinessException("修改失败");
-    }
-        String key= RedisKey.knowledge(id);
+        int rows = knowledgeMapper.update(knowledgeEntity);
+        if (rows <= 0) {
+            throw new BusinessException("修改失败");
+        }
+        String key = RedisKey.knowledge(id);
         try {
             redisTemplate.delete(key);
         } catch (Exception e) {
@@ -335,30 +356,51 @@ else if (!userEntity.getUsername().equals(knowledgeEntity.getAuthor())){
     public void deleteKnowledge(Long id) {
         KnowledgeEntity knowledgeEntity = knowledgeMapper.selectById(id);
         UserEntity userEntity = UserContext.get();
+        Long ownerId = UserContext.getUserId();
         if(knowledgeEntity ==null){
             throw new BusinessException("不存在");
-        }else if (!userEntity.getUsername().equals(knowledgeEntity.getAuthor())){
+        }else if (ownerId == null || !ownerId.equals(knowledgeEntity.getUserId())
+                || !userEntity.getUsername().equals(knowledgeEntity.getAuthor())){
             throw new BusinessException("权限不足");
         }
-        // 级联删除:先删切片 → 再删文件 → 最后删知识(避免外键约束报错)
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new BusinessException("请在当前事务结束后重试知识库删除");
+        }
         List<FileEntity> files = fileMapper.selectFileByKnowledgeId(id);
-        for (FileEntity file : files) {
-            chunkMapper.deleteByFileId(file.getId());
+        if (files.stream().anyMatch(file -> FileStatus.PROCESSING.name().equals(file.getStatus()))) {
+            throw new BusinessException("知识库有文件处理中,完成后才能删除");
         }
-        fileMapper.deleteByKnowledgeId(id);
-        int rows=knowledgeMapper.delete(id);
-        if(rows<=0){
-            throw new BusinessException("删除失败");
-        }
-        // 清理向量库(防"删了还能搜到"):每个文件按 file_id 删 DashVector
-        for (FileEntity file : files) {
-            vectorStoreService.deleteByFileId(file.getId());
-        }
-        String key= RedisKey.knowledge(id);
+        FileOperationClaims.Claim claim=fileOperations.claimKnowledgeCleanup(files.stream().map(FileEntity::getId).toList(),id);
         try {
-            redisTemplate.delete(key);
-        } catch (Exception e) {
-            log.warn("Redis缓存删除失败,不影响知识删除: id={}, error={}", id, e.getMessage());
+            // 全部目标向量确认清空后，才开始本地级联；失败保留全部原ID供重试。
+            if (claim.originals().stream().anyMatch(file -> !ownerId.equals(file.getUserId()))) {
+                throw new BusinessException("权限不足");
+            }
+            for (FileEntity file : claim.originals()) {
+                try {
+                    vectorStoreService.deleteByFileId(file.getId());
+                } catch (Exception cleanupError) {
+                    log.error("知识库向量清理失败，保留全部本地资料，knowledgeId={}, fileId={}", id, file.getId(), cleanupError);
+                    throw new BusinessException("向量清理未完成，本地资料保留，可稍后重试");
+                }
+            }
+            fileOperations.finishKnowledgeCleanup(id, ownerId, claim, () -> {
+                for (FileEntity file : claim.originals()) chunkMapper.deleteByFileId(file.getId());
+                if (fileMapper.deleteByKnowledgeId(id) != claim.originals().size() || knowledgeMapper.delete(id) != 1) {
+                    throw new BusinessException("本地删除未完成，请重试");
+                }
+            });
+            String key= RedisKey.knowledge(id);
+            try {
+                redisTemplate.delete(key);
+            } catch (Exception e) {
+                log.warn("Redis缓存删除失败,不影响知识删除: id={}, error={}", id, e.getMessage());
+            }
+        } catch(RuntimeException e) {
+            fileOperations.restore(claim); throw e;
+        } finally {
+            // 写入可能部分成功后抛错;空知识库没有检索来源,不推进版本。
+            if (!files.isEmpty() && retrievalService != null) retrievalService.invalidate(knowledgeEntity.getUserId());
         }
     }
 
@@ -393,14 +435,37 @@ else if (!userEntity.getUsername().equals(knowledgeEntity.getAuthor())){
         note.setFileType("text/markdown;source=" + (source == null || source.isBlank() ? "manual" : source.trim()));
         note.setFileSize((long) content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
         note.setFileUrl(null); // 笔记无 OSS 对象
-        note.setStatus(FileStatus.SUCCESS.name());
+        note.setStatus(FileStatus.PROCESSING.name());
         LocalDateTime now = LocalDateTime.now();
         note.setCreateTime(now);
         note.setUpdateTime(now);
-        fileMapper.saveFile(note);
-
-        // 同步索引:切片 → 保存 chunk → 批量向量化入库
-        documentService.indexPlainText(note.getId(), content);
+        try {
+            fileMapper.saveFile(note);
+            // 同步索引:切片 → 保存 chunk → 批量向量化入库
+            documentService.indexPlainText(note.getId(), content);
+            fileOperations.updateStatus(note.getId(), FileStatus.SUCCESS.name(), null, null);
+        } catch (RuntimeException e) {
+            // chunks保留供BM25与后续重试使用；错误终态在重新抛出前持久化。
+            if (note.getId() != null) {
+                String reason = e.getMessage() == null ? "笔记索引失败" : e.getMessage();
+                int points = reason.codePointCount(0, reason.length());
+                if (points > 500) reason = reason.substring(0, reason.offsetByCodePoints(0, 500));
+                try {
+                    fileOperations.updateStatus(note.getId(), FileStatus.FAILED.name(), reason, e instanceof IndexingFailureException?"INDEX":"UNKNOWN");
+                } catch (Exception statusError) {
+                    log.error("笔记置FAILED失败，降级仅写状态，fileId={}", note.getId(), statusError);
+                    try {
+                        fileOperations.updateStatus(note.getId(), FileStatus.FAILED.name(), null, e instanceof IndexingFailureException?"INDEX":"UNKNOWN");
+                    } catch (Exception fallbackError) {
+                        log.error("笔记置FAILED完全失败，fileId={}", note.getId(), fallbackError);
+                    }
+                }
+            }
+            throw e;
+        } finally {
+            // 索引失败前可能已保存 chunk/向量,也必须使后续检索回源。
+            if (retrievalService != null) retrievalService.invalidate(userId);
+        }
         log.info("笔记创建并索引完成, noteFileId={}, knowledgeId={}, title={}",
                 note.getId(), knowledgeId, title);
     }

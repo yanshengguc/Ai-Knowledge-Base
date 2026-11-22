@@ -122,6 +122,79 @@ class StructureAwareSplitterTest {
     }
 
     @Test
+    void 句级重叠_相同句子按实际出现位置连续保留() {
+        String sentence = "A".repeat(19) + "。";
+        List<String> chunks = new StructureAwareSplitter(50, 20)
+                .split(String.join(" ", List.of(sentence, sentence, sentence, sentence, sentence)));
+
+        assertEquals(List.of(sentence + sentence, sentence + sentence,
+                sentence + sentence, sentence + sentence), chunks);
+    }
+
+    @Test
+    void 句级重叠_重叠与新句合计不超过正文预算() {
+        String a = "A".repeat(19) + "。";
+        String b = "B".repeat(19) + "。";
+        String c = "C".repeat(19) + "。";
+        String d = "D".repeat(19) + "。";
+        String e = "E".repeat(19) + "。";
+
+        List<String> chunks = new StructureAwareSplitter(50, 40)
+                .split(String.join(" ", List.of(a, b, c, d, e)));
+
+        assertEquals(List.of(a + b, b + c, c + d, d + e), chunks);
+        assertTrue(chunks.stream().allMatch(chunk -> chunk.length() <= 50));
+    }
+
+    @Test
+    void 句级重叠_尾句放不下时不跳过尾句回取更早短句() {
+        String earlier = "A".repeat(10) + "。";
+        String shortSentence = "B。";
+        String tail = "C".repeat(34) + "。";
+        String incoming = "D".repeat(19) + "。";
+
+        List<String> chunks = new StructureAwareSplitter(50, 40)
+                .split(String.join(" ", List.of(earlier, shortSentence, tail, incoming)));
+
+        assertEquals(List.of(earlier + shortSentence + tail, incoming), chunks);
+    }
+
+    @Test
+    void 超长句硬切后_后续句子不携带硬切前的旧历史() {
+        String before = "A".repeat(19) + "。";
+        String monster = "M".repeat(50) + "。";
+        String b = "B".repeat(19) + "。";
+        String c = "C".repeat(19) + "。";
+        String d = "D".repeat(19) + "。";
+
+        List<String> chunks = new StructureAwareSplitter(50, 40)
+                .split(String.join(" ", List.of(before, monster, b, c, d)));
+
+        assertEquals(List.of(before, monster.substring(0, 50), monster.substring(10),
+                b + c, c + d), chunks);
+    }
+
+    @Test
+    void 句级拆分_标题长度额外计入输出但正文遵守预算() {
+        String heading = "# Title 1234567890";
+        String a = "A".repeat(19) + "。";
+        String b = "B".repeat(19) + "。";
+        String c = "C".repeat(19) + "。";
+        String d = "D".repeat(19) + "。";
+
+        List<String> chunks = new StructureAwareSplitter(50, 40)
+                .split(heading + "\n\n" + String.join(" ", List.of(a, b, c, d)));
+
+        assertEquals(List.of(heading + "\n" + a + b, heading + "\n" + b + c,
+                heading + "\n" + c + d), chunks);
+        for (String chunk : chunks) {
+            String body = chunk.substring((heading + "\n").length());
+            assertTrue(body.length() <= 50);
+            assertTrue(chunk.length() > 50, "标题长度应额外于正文预算");
+        }
+    }
+
+    @Test
     void 超长句子_硬切兜底() {
         // 一整句 1200 字符无任何句读 → 句子级拆不动 → 硬切兜底
         String monster = "无".repeat(1200) + "。";

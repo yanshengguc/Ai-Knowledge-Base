@@ -34,4 +34,32 @@ int updateStatus(@Param("id") Long id, @Param("status") String status, @Param("e
     /** B-104 服务端分页:按知识 id 取一页(ORDER BY id 保证翻页顺序稳定) */
     List<FileEntity> selectPageByKnowledgeId(@Param("knowledgeId") Long knowledgeId,
                                              @Param("limit") int limit, @Param("offset") long offset);
+    int hasFailureStageColumn();
+    List<FileEntity> selectFailureStages(@Param("ids") List<Long> ids);
+    FileEntity selectForUpdate(@Param("id") Long id);
+    Long lockCleanupParent(@Param("knowledgeId") Long knowledgeId, @Param("userId") Long userId);
+    List<FileEntity> lockCleanupFiles(@Param("knowledgeId") Long knowledgeId);
+    int claimCleanup(@Param("id") Long id, @Param("knowledgeId") Long knowledgeId, @Param("expectedStatus") String expectedStatus,
+                     @Param("withStage") boolean withStage, @Param("withRecovery") boolean withRecovery);
+    int claimTerminal(@Param("id") Long id, @Param("knowledgeId") Long knowledgeId, @Param("expectedStatus") String expectedStatus);
+    int finishClaim(@Param("id") Long id, @Param("knowledgeId") Long knowledgeId,
+                    @Param("expectedStage") String expectedStage, @Param("withStage") boolean withStage,
+                    @Param("status") String status, @Param("errorMsg") String errorMsg, @Param("failureStage") String failureStage);
+    int updateStatusWithStage(@Param("id") Long id, @Param("status") String status,
+                             @Param("errorMsg") String errorMsg, @Param("failureStage") String failureStage);
+    int claimTerminalClearingRecovery(@Param("id") Long id, @Param("knowledgeId") Long knowledgeId,
+                                      @Param("expectedStatus") String expectedStatus);
+    boolean hasSavedChunks(@Param("id") Long id);
+    boolean hasRetryRecoveryColumns();
+    List<FileEntity> selectRetryRecoveryMetadata(@Param("ids") List<Long> ids, @Param("userId") Long userId);
+    Long lockRetryOwner(@Param("userId") Long userId, @Param("knowledgeId") Long knowledgeId);
+    int claimRetryRecovery(@Param("id") Long id, @Param("knowledgeId") Long knowledgeId,
+                           @Param("userId") Long userId, @Param("previousToken") String previousToken,
+                           @Param("token") String token, @Param("leaseSeconds") int leaseSeconds);
+    int renewRetryRecovery(@Param("id") Long id, @Param("knowledgeId") Long knowledgeId,
+                           @Param("userId") Long userId, @Param("token") String token,
+                           @Param("leaseSeconds") int leaseSeconds);
+    int finishRetryRecovery(@Param("id") Long id, @Param("knowledgeId") Long knowledgeId,
+                            @Param("userId") Long userId, @Param("token") String token,
+                            @Param("status") String status, @Param("errorMsg") String errorMsg);
 }

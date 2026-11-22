@@ -1,6 +1,10 @@
 package com.yansheng.aiknowledgebase;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.aliyun.dashvector.DashVectorClient;
+import org.mockito.MockedConstruction;
+import org.springframework.context.annotation.AnnotationConfigApplicationContext;
+import org.springframework.core.env.MapPropertySource;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.entity.UserEntity;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
@@ -35,6 +39,8 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockConstruction;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -158,27 +164,39 @@ class VectorRetrievalDegradationTest {
 
     @Test
     void vectorStoreInitFailureShouldNotBlockStartup() {
-        // 启动期降级:供应商连不上(DNS 失效/Token 失效)时 @PostConstruct 吞异常,
-        // 应用照常启动;collection 为 null,后续调用抛 NPE 由检索层三层降级接住。
-        // e2e 实证(9/1):修复前坏 endpoint/坏 key 均导致 Spring 上下文启动失败、进程退出。
-        VectorStoreServiceImpl store = new VectorStoreServiceImpl();
-        ReflectionTestUtils.setField(store, "apiKey", "sk-invalid-simulate-expired");
-        ReflectionTestUtils.setField(store, "endpoint", "invalid.dashvector.local");
-
-        assertDoesNotThrow(store::init);
+        try (MockedConstruction<DashVectorClient> clients=mockConstruction(DashVectorClient.class,
+                (client,context)->when(client.get("knowledge_chunk_vector")).thenThrow(new IllegalStateException("controlled SDK failure")));
+             AnnotationConfigApplicationContext context=offlineContext()) {
+            context.registerBean(VectorStoreServiceImpl.class);
+            assertDoesNotThrow(context::refresh);
+            assertEquals(1,clients.constructed().size());
+            org.junit.jupiter.api.Assertions.assertThrows(IllegalStateException.class,
+                    ()->context.getBean(VectorStoreServiceImpl.class).countExisting(List.of(11L)));
+        }
     }
 
     @Test
     void longTermMemoryInitFailureShouldNotBlockStartup() {
-        // 同款启动期降级:长期记忆集合初始化失败不阻断启动,remember/recall 已有独立 try/catch
-        EmbeddingService embeddingService = mock(EmbeddingService.class);
-        when(embeddingService.embed(anyString())).thenReturn(new float[]{0.1f, 0.2f});
-        LongTermMemoryServiceImpl memory = new LongTermMemoryServiceImpl(embeddingService);
-        ReflectionTestUtils.setField(memory, "apiKey", "sk-invalid-simulate-expired");
-        ReflectionTestUtils.setField(memory, "endpoint", "invalid.dashvector.local");
+        EmbeddingService embeddings=mock(EmbeddingService.class);
+        try (MockedConstruction<DashVectorClient> clients=mockConstruction(DashVectorClient.class,
+                (client,configuration)->when(client.describe("long_term_memory")).thenThrow(new IllegalStateException("controlled SDK failure")));
+             AnnotationConfigApplicationContext context=offlineContext()) {
+            context.registerBean(EmbeddingService.class,()->embeddings);
+            context.registerBean(LongTermMemoryServiceImpl.class);
+            assertDoesNotThrow(context::refresh);
+            assertEquals(1,clients.constructed().size());
+            LongTermMemoryServiceImpl memory=context.getBean(LongTermMemoryServiceImpl.class);
+            assertDoesNotThrow(()->memory.remember(7L,"供应商故障期间的记忆写入"));
+            assertTrue(memory.recall(7L,"供应商故障期间的记忆召回",3).isEmpty());
+            verifyNoInteractions(embeddings);
+        }
+    }
 
-        assertDoesNotThrow(memory::init);
-        // collection 为 null → insert 抛 NPE → remember 内部 catch 降级,不外抛
-        assertDoesNotThrow(() -> memory.remember(7L, "供应商故障期间的记忆写入"));
+    private AnnotationConfigApplicationContext offlineContext() {
+        AnnotationConfigApplicationContext context=new AnnotationConfigApplicationContext();
+        context.getEnvironment().getPropertySources().addFirst(new MapPropertySource("offline-vector-fixture",Map.of(
+                "dashvector.api-key","offline-fixture", "dashvector.endpoint","offline-fixture",
+                "spring.ai.dashscope.embedding.options.dimensions","1024")));
+        return context;
     }
 }

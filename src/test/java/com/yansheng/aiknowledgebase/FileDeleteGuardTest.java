@@ -35,6 +35,7 @@ class FileDeleteGuardTest {
     private ChunkMapper chunkMapper;
     private VectorStoreService vectorStoreService;
     private FileServiceImpl fileService;
+    private FileOperationClaimTest.Store operations;
 
     @BeforeEach
     void setUp() {
@@ -50,6 +51,8 @@ class FileDeleteGuardTest {
         owner.setId(1L);
         owner.setUsername("owner");
         UserContext.set(owner);
+        operations=new FileOperationClaimTest.Store(fileMapper,new java.util.LinkedHashMap<>());
+        fileService.setFileOperations(operations.ops);
     }
 
     @AfterEach
@@ -72,6 +75,7 @@ class FileDeleteGuardTest {
         f.setFileName("doc.pdf");
         f.setFileUrl("http://oss/doc.pdf");
         f.setStatus(status);
+        operations.rows.put(id,f);
         return f;
     }
 

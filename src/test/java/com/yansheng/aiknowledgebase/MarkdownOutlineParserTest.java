@@ -13,6 +13,33 @@ class MarkdownOutlineParserTest {
     private final MarkdownOutlineParser parser = new MarkdownOutlineParser();
 
     @Test
+    void 行内反引号示例之后的标题保留层级与原文位置() {
+        for (String example : List.of("   ```pip install```", "```sh `example` tail")) {
+            String markdown = "# 安装📖\r\n" + example + "\r\n## 环境\r\n";
+
+            var nodes = parser.parse(markdown);
+
+            assertEquals(2, nodes.size(), example);
+            var child = nodes.get(1);
+            assertEquals(2, child.level());
+            assertEquals(List.of("安装📖", "环境"), child.headingPath());
+            assertEquals(markdown.indexOf("## 环境"), child.sourceStartOffset());
+            assertEquals("## 环境", markdown.substring(child.sourceStartOffset(), child.sourceEndOffset()));
+        }
+    }
+
+    @Test
+    void 波浪线围栏的说明可含反引号() {
+        for (String opening : List.of("~~~sh `example`", "~~~`sh`")) {
+            String markdown = opening + "\n# 代码里的标题\n~~~\n# 正文";
+
+            var nodes = parser.parse(markdown);
+
+            assertEquals(List.of("正文"), nodes.stream().map(node -> node.title()).toList(), opening);
+        }
+    }
+
+    @Test
     void 解析标题层级和完整路径() {
         String markdown = "# 架构\n\n## 接入层\n内容\n### 路由\n\n# 部署\n";
 

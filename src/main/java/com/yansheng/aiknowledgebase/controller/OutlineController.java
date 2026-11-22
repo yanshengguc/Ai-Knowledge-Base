@@ -35,7 +35,7 @@ public class OutlineController {
         return Result.success(outlineIndexService.getNodeDetail(nodeId));
     }
 
-    /** 补偿入口:用 OSS 原文为存量 md 文件重建导航层,返回节点数 */
+    /** 补偿入口:用已保存的原文安全重建;未变化保留节点,写入失败回滚,返回节点数 */
     @PostMapping("/file/{fileId}/rebuild")
     public Result rebuild(@PathVariable Long fileId) {
         return Result.success(outlineIndexService.rebuild(fileId));

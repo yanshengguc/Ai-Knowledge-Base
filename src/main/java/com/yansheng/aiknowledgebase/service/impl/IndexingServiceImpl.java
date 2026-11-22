@@ -1,6 +1,7 @@
 package com.yansheng.aiknowledgebase.service.impl;
 
 import com.yansheng.aiknowledgebase.entity.ChunkEntity;
+import com.yansheng.aiknowledgebase.exception.IndexingFailureException;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.service.EmbeddingService;
 import com.yansheng.aiknowledgebase.service.IndexingService;
@@ -10,8 +11,8 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
 
 @Service
 public class IndexingServiceImpl implements IndexingService {
@@ -44,7 +45,11 @@ public class IndexingServiceImpl implements IndexingService {
     // 参考之前 OSS 的教训：数据库事务管不了外部资源的回滚
     @Override
     public void indexChunks(Long fileId, List<ChunkEntity> chunkList) {
+        indexChunks(fileId, chunkList, () -> {});
+    }
 
+    @Override
+    public void indexChunks(Long fileId, List<ChunkEntity> chunkList, Runnable checkActive) {
         if (fileId == null) {
             throw new IllegalArgumentException("fileId不能为空");
         }
@@ -53,42 +58,43 @@ public class IndexingServiceImpl implements IndexingService {
             throw new IllegalArgumentException("chunkList不能为空");
         }
 
+        for (ChunkEntity chunk : chunkList) {
+            if (chunk == null || chunk.getId() == null) {
+                throw new IndexingFailureException("切片缺少ID，索引未完成，fileId=" + fileId);
+            }
+        }
         int successCount = 0;
         int failCount = 0;
 
-        // 分批处理:每批 批量向量化 + 批量入库(一次 HTTP 往返),失败回退逐条,保证单 chunk 失败不影响整体
+        // 分批处理:每批 批量向量化 + 批量入库(一次 HTTP 往返),失败回退逐条,继续尝试其他 chunk，最终有任何失败则整体失败
         for (int from = 0; from < chunkList.size(); from += batchSize) {
+            checkActive.run();
             List<ChunkEntity> batch = chunkList.subList(from, Math.min(from + batchSize, chunkList.size()));
 
-            // 跳过缺少 id 的切片(数据库未回填,无法作为向量 id)
-            List<ChunkEntity> valid = new ArrayList<>();
-            for (ChunkEntity chunk : batch) {
-                if (chunk.getId() == null) {
-                    log.error("Chunk缺少id，跳过索引，content={}", chunk.getContent());
-                    failCount++;
-                } else {
-                    valid.add(chunk);
-                }
-            }
-            if (valid.isEmpty()) {
-                continue;
-            }
+            List<ChunkEntity> valid = batch;
 
             try {
                 List<String> texts = valid.stream().map(ChunkEntity::getContent).toList();
                 List<float[]> vectors = embeddingService.embedBatch(texts);
+                checkActive.run();
                 vectorStoreService.insertBatch(fileId, valid, vectors);
                 successCount += valid.size();
                 log.info("批量索引成功，fileId={}, batchSize={}", fileId, valid.size());
+            } catch (CancellationException cancelled) {
+                throw cancelled;
             } catch (Exception e) {
-                // 批量失败(如单条文本触发 API 校验) → 回退逐条索引,保持"单 chunk 失败不影响其他"语义
+                // 批量失败(如单条文本触发 API 校验) → 回退逐条索引,继续尝试其他切片，最终统一判断完整性
                 log.warn("批量索引失败，回退逐条索引，fileId={}, batchSize={}, error={}",
                         fileId, valid.size(), e.getMessage());
                 for (ChunkEntity chunk : valid) {
+                    checkActive.run();
                     try {
                         float[] vector = embeddingService.embed(chunk.getContent());
+                        checkActive.run();
                         vectorStoreService.insert(chunk.getId(), fileId, chunk.getContent(), vector);
                         successCount++;
+                    } catch (CancellationException cancelled) {
+                        throw cancelled;
                     } catch (Exception ex) {
                         log.error("Chunk索引失败，chunkId={}, error={}",
                                 chunk.getId(), ex.getMessage(), ex);
@@ -98,40 +104,29 @@ public class IndexingServiceImpl implements IndexingService {
             }
         }
 
-        log.info("索引完成，fileId={}, 成功={}, 失败={}",
-                fileId, successCount, failCount);
-
-        // B-122 索引后校验护栏:回查向量实际落库情况,与预期切片数比对,不等仅告警(不改主流程语义)
+        if (failCount > 0) {
+            throw new IndexingFailureException("向量索引未完成，fileId=" + fileId
+                    + "，成功=" + successCount + "，失败=" + failCount);
+        }
+        checkActive.run();
         verifyIndexed(fileId, chunkList);
+        log.info("索引完成，fileId={}, 成功={}", fileId, successCount);
     }
 
-    /**
-     * B-122 索引后校验护栏:回查本文件切片在向量库中实际存在的条数。
-     * 只做观测:与预期不符仅告警,不抛异常、不影响索引结果与主流程。
-     * 说明:按 chunk id 精确回查(而非按 file_id filter 计数)——
-     * DashVector query 无 offset 且 topk 上限 100,大数据量按 filter 计数会失真。
-     */
+    /** 按 chunk ID 精确回查完整性；无法确认或缺失都不能向上游报告完成。 */
     private void verifyIndexed(Long fileId, List<ChunkEntity> chunkList) {
-        List<Long> ids = new ArrayList<>(chunkList.size());
-        for (ChunkEntity chunk : chunkList) {
-            if (chunk.getId() != null) {
-                ids.add(chunk.getId());
-            }
-        }
-        if (ids.isEmpty()) {
-            return;
-        }
+        List<Long> ids = chunkList.stream().map(ChunkEntity::getId).toList();
+        final int actual;
         try {
-            int actual = vectorStoreService.countExisting(ids);
-            if (actual != ids.size()) {
-                log.warn("索引后校验未通过:向量实际落库数 != 切片数, fileId={}, 期望={}, 实际={}, 可能有向量缺失需关注",
-                        fileId, ids.size(), actual);
-            } else {
-                log.info("索引后校验通过, fileId={}, 向量数={}", fileId, actual);
-            }
+            actual = vectorStoreService.countExisting(ids);
+        } catch (CancellationException cancelled) {
+            throw cancelled;
         } catch (Exception e) {
-            // 护栏自身失败不影响索引结果(如向量库不可用/网络抖动)
-            log.warn("索引后校验执行失败(不影响索引结果), fileId={}, error={}", fileId, e.getMessage());
+            throw new IndexingFailureException("无法确认向量索引完整性，fileId=" + fileId, e);
+        }
+        if (actual != ids.size()) {
+            throw new IndexingFailureException("向量索引不完整，fileId=" + fileId
+                    + "，期望=" + ids.size() + "，实际=" + actual);
         }
     }
 
@@ -142,11 +137,10 @@ public class IndexingServiceImpl implements IndexingService {
         }
         List<ChunkEntity> chunks = chunkMapper.selectByFileId(fileId);
         if (chunks == null || chunks.isEmpty()) {
-            log.info("重建索引:该文件无切片, fileId={}", fileId);
-            return;
+            throw new IndexingFailureException("没有已保存切片，无法重试索引，fileId=" + fileId);
         }
         log.info("重建索引开始, fileId={}, chunkCount={}", fileId, chunks.size());
-        // 幂等:已存在的向量 id 会被 DashVector 跳过,重跑只补缺失向量
+        // 按 chunk ID upsert：重跑会覆盖已有向量并补齐缺失项
         indexChunks(fileId, chunks);
     }
 }

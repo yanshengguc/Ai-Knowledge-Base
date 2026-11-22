@@ -19,4 +19,6 @@ public class FileVO {
         private LocalDateTime updateTime;
 
 
+        private boolean indexRetryAllowed;
+        private String indexRetryReason;
 }

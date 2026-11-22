@@ -20,6 +20,11 @@ public class FileController {
         return Result.success(fileEntity);
     }
 
+    @PostMapping("/{id}/retry-index")
+    public Result retryIndex(@PathVariable Long id) {
+        return Result.success(fileService.retryIndex(id));
+    }
+
     /** 查询文件处理状态(前端上传后轮询:PROCESSING -> SUCCESS) */
     @GetMapping("/{id}")
     public Result getFileById(@PathVariable Long id) {

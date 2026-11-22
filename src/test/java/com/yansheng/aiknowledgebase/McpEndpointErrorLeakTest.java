@@ -1,5 +1,6 @@
 package com.yansheng.aiknowledgebase;
 
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -28,6 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * 传输层用 ServerResponse.body(new McpError(...)) 正常返回错误对象,而 McpError 继承
  * RuntimeException,被 Jackson 默认序列化时带出 stackTrace 数组 -> 内部结构泄露。
  */
+@Tag("integration")
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("local")
 class McpEndpointErrorLeakTest {

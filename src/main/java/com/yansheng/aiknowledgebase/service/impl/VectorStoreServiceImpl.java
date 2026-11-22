@@ -14,6 +14,7 @@ import com.aliyun.dashvector.models.responses.Response;
 import com.yansheng.aiknowledgebase.entity.ChunkEntity;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.service.VectorStoreService;
+import com.yansheng.aiknowledgebase.service.VectorCollectionInitializer;
 import jakarta.annotation.PostConstruct;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -33,6 +34,9 @@ public class VectorStoreServiceImpl implements VectorStoreService {
     @Value("${dashvector.endpoint}")
     private String endpoint;
 
+    @Value("${spring.ai.dashscope.embedding.options.dimensions}")
+    private int embeddingDimensions;
+
     private static final String COLLECTION_NAME = "knowledge_chunk_vector";
 
     private DashVectorClient client;
@@ -40,11 +44,20 @@ public class VectorStoreServiceImpl implements VectorStoreService {
 
     @PostConstruct
     public void init() {
+        collection = null;
+        client = null;
+        if (embeddingDimensions <= 0) {
+            log.error("向量库初始化停用：embedding dimensions必须为正数");
+            return;
+        }
         try {
-            client = new DashVectorClient(apiKey, endpoint);
-            collection = client.get(COLLECTION_NAME);
+            DashVectorClient candidateClient = new DashVectorClient(apiKey, endpoint);
+            DashVectorCollection candidate = VectorCollectionInitializer.requireReady(
+                    candidateClient.get(COLLECTION_NAME), embeddingDimensions);
+            client = candidateClient;
+            collection = candidate;
         } catch (Exception e) {
-            // 供应商不可用时不阻断启动,检索层已兜底降级为 BM25 单路
+            // 供应商不可用时不阻断启动，知识集合仅校验，不自动创建/改维度；检索保留BM25降级。
             log.error("向量库初始化失败(降级启动,检索退化为 BM25): {}", e.getMessage());
         }
     }
@@ -153,22 +166,13 @@ public class VectorStoreServiceImpl implements VectorStoreService {
         }
     }
 
-    /**
-     * 统计删除响应中逐条失败的条数:顶层 isSuccess() 为 true 时逐条仍可能失败
-     * (与写入侧 B-117 同源)。删除侧保持降级语义,只统计、不抛异常。
-     */
-    private int countFailed(Response<List<DocOpResult>> response) {
+    /** 仅统计响应中明确成功且属于本次请求的 ID，缺项不能计为成功。 */
+    private int countDeleted(Response<List<DocOpResult>> response, List<String> ids) {
         List<DocOpResult> results = response.getOutput();
-        if (results == null) {
-            return 0;
-        }
-        int failed = 0;
-        for (DocOpResult r : results) {
-            if (r.getCode() != 0) {
-                failed++;
-            }
-        }
-        return failed;
+        if (results == null) return 0;
+        return (int) results.stream()
+                .filter(r -> r != null && r.getCode() == 0 && ids.contains(r.getId()))
+                .map(DocOpResult::getId).distinct().count();
     }
 
     @Override
@@ -206,91 +210,55 @@ public class VectorStoreServiceImpl implements VectorStoreService {
 
     @Override
     public void deleteByFileId(Long fileId) {
-        if (fileId == null) {
-            return;
-        }
-        if (collection == null) {
-            log.warn("跳过向量清理:向量库当前不可用, fileId={}", fileId);
-            return;
-        }
+        if (fileId == null) return;
         try {
-            // 1. 查出该文件的所有向量主键(chunkId):
-            //    DashVector query 必须带向量,用零向量 + filter 只取该文件范围(主键已足够)
-            //    单次 topk 有上限,改为分页循环,避免单文件 chunk 数 > 页大小时残留孤儿向量
-            int dim = requireCollection().getCollectionMeta().getDimension();
+            DashVectorCollection col = requireCollection();
+            int dim = col.getCollectionMeta().getDimension();
             List<Float> zeroVector = new ArrayList<>(dim);
-            for (int i = 0; i < dim; i++) {
-                zeroVector.add(0f);
-            }
-
-            // 分页参数:每轮查 pageSize 条主键并删除,累计删除不超过 maxTotal
+            for (int i = 0; i < dim; i++) zeroVector.add(0f);
             final int pageSize = 100;
             final int maxRounds = 50;
             final int maxTotal = 5000;
             int totalDeleted = 0;
             int round = 0;
             while (true) {
-                if (round >= maxRounds || totalDeleted >= maxTotal) {
-                    // 安全上限:防止删除未生效/异常情况下无限循环,触顶时可能仍有残留
-                    log.warn("向量清理达到安全上限,可能仍有残留, fileId={}, round={}, 累计删除={}",
-                            fileId, round, totalDeleted);
-                    return;
-                }
-                round++;
-
-                // 每轮重新查询下一页主键(已删除的不会再返回)
-                Response<List<Doc>> queryResp = collection.query(QueryDocRequest.builder()
+                // 即使恰好到界，也允许最后一次只读确认；绝不执行第51轮删除。
+                Response<List<Doc>> queryResp = col.query(QueryDocRequest.builder()
                         .vector(Vector.builder().value(zeroVector).build())
-                        .topk(pageSize)
-                        .filter("file_id = " + fileId)
-                        .build());
-                if (!queryResp.isSuccess()) {
-                    // 查询失败:可观测性问题,与"确实无向量"区分开(8/23 评估时发现 fileId=50 删除查不到)
-                    log.warn("向量清理查询失败(可能残留), fileId={}, 累计删除={}, message={}",
-                            fileId, totalDeleted, queryResp.getMessage());
-                    return;
+                        .topk(pageSize).filter("file_id = " + fileId).build());
+                if (queryResp == null || !queryResp.isSuccess() || queryResp.getOutput() == null) {
+                    throw new IllegalStateException("向量清理查询失败或结果无法确认，fileId=" + fileId);
                 }
                 List<Doc> docs = queryResp.getOutput();
-                if (docs == null || docs.isEmpty()) {
-                    // 查不到即清理完成(区分"本就无向量"与"清理已完成")
-                    if (totalDeleted == 0) {
-                        log.info("向量清理:该文件无向量(正常), fileId={}", fileId);
-                    } else {
-                        log.info("已清理向量, fileId={}, count={}", fileId, totalDeleted);
-                    }
-                    return;
-                }
-                List<String> ids = new ArrayList<>(docs.size());
-                for (Doc doc : docs) {
-                    ids.add(doc.getId());
-                }
-
-                // 2. 按主键删除(DashVector delete 只支持按主键 ids,不支持 filter)
-                Response<List<DocOpResult>> delResp = collection.delete(
-                        DeleteDocRequest.builder().ids(ids).build());
-                if (!delResp.isSuccess()) {
-                    log.warn("向量删除失败(不影响主流程), fileId={}, ids={}, 累计删除={}, message={}",
-                            fileId, ids.size(), totalDeleted, delResp.getMessage());
-                    return;
-                }
-                // 逐条校验:顶层 isSuccess() 为 true 时仍可能有单条 code != 0(与写入侧 B-117 同源),
-                // 累计数只加真正删除成功的条数,避免乐观计数把失败条也算进去
-                int failedCount = countFailed(delResp);
-                int succeeded = ids.size() - failedCount;
-                totalDeleted += succeeded;
-                log.info("向量清理已删除一批, fileId={}, 本批={}, 成功={}, 失败={}, 累计删除={}",
-                        fileId, ids.size(), succeeded, failedCount, totalDeleted);
-
-                if (ids.size() < pageSize && failedCount == 0) {
-                    // 本页未取满且本批无失败条,才算清理完成;
-                    // 有失败条则继续循环(失败条下轮 query 会重新返回,天然重试)
+                if (docs.isEmpty()) {
                     log.info("已清理向量, fileId={}, count={}", fileId, totalDeleted);
                     return;
                 }
+                if (round >= maxRounds || totalDeleted >= maxTotal) {
+                    log.warn("向量清理达到安全上限,仍有残留, fileId={}, round={}, 累计删除={}",
+                            fileId, round, totalDeleted);
+                    throw new IllegalStateException("向量清理达到安全上限，仍有残留，fileId=" + fileId);
+                }
+                List<String> ids = new ArrayList<>(docs.size());
+                for (Doc doc : docs) {
+                    if (doc == null || doc.getId() == null || doc.getId().isBlank()) {
+                        throw new IllegalStateException("向量清理查询返回无效ID，fileId=" + fileId);
+                    }
+                    ids.add(doc.getId());
+                }
+                round++;
+                Response<List<DocOpResult>> delResp = col.delete(DeleteDocRequest.builder().ids(ids).build());
+                if (delResp == null || !delResp.isSuccess()) {
+                    throw new IllegalStateException("向量删除失败，fileId=" + fileId);
+                }
+                int succeeded = countDeleted(delResp, ids);
+                totalDeleted += succeeded;
+                log.info("向量清理已删除一批, fileId={}, 本批={}, 成功={}, 失败={}, 累计删除={}",
+                        fileId, ids.size(), succeeded, ids.size() - succeeded, totalDeleted);
+                // 逐条失败/缺项在下轮重查后重试；末页同样必须重查确认无残留。
             }
         } catch (Exception e) {
-            // 向量删除失败不阻断业务删除(可后续重跑清理)
-            log.warn("向量删除异常, fileId={}, error={}", fileId, e.getMessage());
+            throw new IllegalStateException("向量清理未完成，fileId=" + fileId + ": " + e.getMessage(), e);
         }
     }
 

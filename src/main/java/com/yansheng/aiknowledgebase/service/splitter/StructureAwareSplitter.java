@@ -161,7 +161,7 @@ public class StructureAwareSplitter implements DocumentSplitter {
         List<String> sentences = splitSentences(paragraph);
         List<String> result = new ArrayList<>();
         StringBuilder buf = new StringBuilder();
-        List<String> carried = new ArrayList<>();
+        List<String> bufferedSentences = new ArrayList<>();
 
         for (String s : sentences) {
             // 超长句子:硬切兜底(固定窗口+重叠,保证 chunkSize 上界)
@@ -169,31 +169,34 @@ public class StructureAwareSplitter implements DocumentSplitter {
                 if (!buf.isEmpty()) {
                     result.add(buf.toString());
                     buf.setLength(0);
-                    carried.clear();
                 }
+                bufferedSentences.clear();
                 result.addAll(hardSplit(s));
                 continue;
             }
             if (!buf.isEmpty() && buf.length() + s.length() > chunkSize) {
                 result.add(buf.toString());
-                // 句级重叠:从尾部回取总长不超过 overlap 的句子带入下一段
-                carried.clear();
-                int budget = overlap;
-                for (int i = sentences.indexOf(s) - 1; i >= 0 && budget > 0; i--) {
-                    String prev = sentences.get(i);
+                // 只从实际上一块取连续句尾；按文本查 indexOf 会把重复句定位到首次出现。
+                // 重叠也要给新句留空间，否则 overlap 合法仍可能拼出超过 chunkSize 的正文。
+                int budget = Math.min(overlap, chunkSize - s.length());
+                int carryStart = bufferedSentences.size();
+                for (int i = bufferedSentences.size() - 1; i >= 0 && budget > 0; i--) {
+                    String prev = bufferedSentences.get(i);
                     if (prev.length() <= budget) {
-                        carried.add(0, prev);
+                        carryStart = i;
                         budget -= prev.length();
                     } else {
                         break;
                     }
                 }
+                bufferedSentences.subList(0, carryStart).clear();
                 buf.setLength(0);
-                for (String c : carried) {
+                for (String c : bufferedSentences) {
                     buf.append(c);
                 }
             }
             buf.append(s);
+            bufferedSentences.add(s);
         }
         if (!buf.isEmpty()) {
             result.add(buf.toString());

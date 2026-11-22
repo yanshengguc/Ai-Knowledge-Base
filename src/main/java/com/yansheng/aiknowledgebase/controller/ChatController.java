@@ -1,6 +1,12 @@
 package com.yansheng.aiknowledgebase.controller;
 
 import com.yansheng.aiknowledgebase.common.Result;
+import com.yansheng.aiknowledgebase.common.chat.ChatRun;
+import com.yansheng.aiknowledgebase.common.chat.ChatRunRegistry;
+import com.yansheng.aiknowledgebase.entity.UserEntity;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import org.springframework.web.bind.annotation.PathVariable;
 import com.yansheng.aiknowledgebase.dto.ChatDTO;
 import com.yansheng.aiknowledgebase.entity.ChatResponse;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
@@ -28,6 +34,7 @@ public class ChatController {
     private final RateLimitService rateLimitService;
     private final ChatQuotaService chatQuotaService;
     private final com.fasterxml.jackson.databind.ObjectMapper objectMapper;
+    private final ChatRunRegistry runs;
 
     /** SSE 超时(毫秒):DeepSeek 长回答可能超过 2 分钟,部署后可按需调大 */
     @org.springframework.beans.factory.annotation.Value("${chat.sse-timeout-ms:300000}")
@@ -35,11 +42,25 @@ public class ChatController {
 
     public ChatController(ChatService chatService, RateLimitService rateLimitService,
                           ChatQuotaService chatQuotaService,
-                          com.fasterxml.jackson.databind.ObjectMapper objectMapper) {
+                          com.fasterxml.jackson.databind.ObjectMapper objectMapper, ChatRunRegistry runs) {
         this.chatService = chatService;
         this.rateLimitService = rateLimitService;
         this.chatQuotaService = chatQuotaService;
         this.objectMapper = objectMapper;
+        this.runs = runs;
+    }
+
+    /** Reserve before opening SSE so stopping during connection setup cannot race registration. */
+    @PostMapping("/runs")
+    public Result<Map<String, String>> reserveRun() {
+        Long userId = UserContext.getUserId();
+        rateLimitService.check(userId, "chat-runs", MAX_PER_MINUTE);
+        return Result.success(Map.of("runId", runs.reserve(userId).id()));
+    }
+
+    @PostMapping("/runs/{runId}/cancel")
+    public Result<Map<String, String>> cancelRun(@PathVariable String runId) {
+        return Result.success(Map.of("status", runs.cancel(UserContext.getUserId(), runId)));
     }
 
     /** 多轮对话:结合会话历史 + 知识库检索回答(需登录,会话按用户隔离) */
@@ -87,31 +108,50 @@ public class ChatController {
         chatQuotaService.check(userId, UserContext.getUsername());
 
         SseEmitter emitter = new SseEmitter(sseTimeoutMs);
+        ChatRun scope = runs.start(userId, dto.getRunId());
+        UserEntity user = UserContext.get();
+        emitter.onCompletion(scope::cancel);
+        emitter.onTimeout(() -> { scope.cancel(); emitter.complete(); });
+        emitter.onError(error -> scope.cancel());
+        scope.onCancel(() -> {
+            safeSend(emitter, scope, SseEmitter.event().name("stopped").data("stopped"));
+            emitter.complete();
+        });
+        safeSend(emitter, scope, SseEmitter.event().name("run").data(Map.of("runId", scope.id())));
         java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool =
                 dto.isEnableAgent()
-                        ? evt -> safeSend(emitter, SseEmitter.event().name("tool").data(toJson(evt)))
+                        ? evt -> safeSend(emitter, scope, SseEmitter.event().name("tool").data(toJson(evt)))
                         : evt -> { };
 
         Runnable run = dto.isEnableAgent()
                 ? () -> chatService.streamAskWithAgent(userId, message,
-                        token -> safeSend(emitter, SseEmitter.event().name("token").data(token)),
+                        token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
                         onTool,
                         refs -> {
-                            safeSend(emitter, SseEmitter.event().name("refs").data(refs));
+                            safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
                             // 流结束:引用发完后关闭连接,前端 reader 收到 done
                             emitter.complete();
-                        })
+                        }, scope)
                 : () -> chatService.streamAsk(userId, message,
-                        token -> safeSend(emitter, SseEmitter.event().name("token").data(token)),
+                        token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
                         refs -> {
-                            safeSend(emitter, SseEmitter.event().name("refs").data(refs));
+                            safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
                             emitter.complete();
                         },
-                        dto.isEnableWebSearch());
-        run.run();
-        emitter.onCompletion(emitter::complete);
-        emitter.onTimeout(emitter::complete);
-        emitter.onError(e -> emitter.complete());
+                        dto.isEnableWebSearch(), scope);
+        runs.monitor(scope, () -> safeSend(emitter, scope, SseEmitter.event().comment("keepalive")));
+        runs.execute(scope, () -> {
+            // Retrieval/tools read ThreadLocal identity; explicitly restore and always clear it on workers.
+            UserContext.set(user);
+            try { scope.checkActive(); run.run(); }
+            catch (CancellationException cancelled) { scope.cancel(); }
+            catch (Exception error) {
+                if (!"stopped".equals(scope.status())) {
+                    safeSend(emitter, scope, SseEmitter.event().name("error").data("回答失败,请稍后重试。"));
+                }
+                scope.cancel(); emitter.complete();
+            } finally { UserContext.remove(); }
+        });
         return emitter;
     }
 
@@ -124,11 +164,17 @@ public class ChatController {
         }
     }
 
-    private void safeSend(SseEmitter emitter, SseEmitter.SseEventBuilder builder) {
+    /** Prefix one SSE formatting space to every logical token line, preserving all original whitespace. */
+    private String padTokenLines(String token) {
+        String normalized = (token == null ? "" : token).replace("\r\n", "\n").replace('\r', '\n');
+        return " " + normalized.replace("\n", "\n ");
+    }
+
+    private void safeSend(SseEmitter emitter, ChatRun run, SseEmitter.SseEventBuilder builder) {
         try {
             emitter.send(builder);
         } catch (Exception ignored) {
-            // 连接已断开,忽略后续推送
+            run.cancel();
         }
     }
 
@@ -142,7 +188,8 @@ public class ChatController {
     /** 清空当前用户的会话历史 */
     @PostMapping("/clear")
     public Result<Void> clear() {
-        chatService.clear(UserContext.getUserId());
+        Long userId = UserContext.getUserId();
+        runs.clear(userId, () -> chatService.clear(userId));
         return Result.success();
     }
 }

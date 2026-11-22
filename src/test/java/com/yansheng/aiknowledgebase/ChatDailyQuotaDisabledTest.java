@@ -2,6 +2,7 @@ package com.yansheng.aiknowledgebase;
 
 import com.yansheng.aiknowledgebase.service.ChatQuotaService;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -16,6 +17,7 @@ import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
  * 防的是"配置形同虚设":开关写了但代码里没接,或者接了但判断反了——
  * 用超限用量证明关掉后照样放行。
  */
+@Tag("integration")
 @SpringBootTest
 @ActiveProfiles("local")
 @TestPropertySource(properties = {

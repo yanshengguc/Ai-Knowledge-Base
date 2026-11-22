@@ -1,0 +1,115 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yansheng.aiknowledgebase.mapper.LearningRecordMapper">
+    <!-- Reject incompatible existing tables: IF NOT EXISTS does not repair their storage contract. -->
+    <select id="schemaAvailable" resultType="boolean">
+        SELECT
+        (SELECT COUNT(*) FROM information_schema.columns
+         WHERE table_schema = DATABASE() AND table_name = 'learning_record'
+           AND CASE
+             WHEN column_name = 'id' THEN data_type = 'bigint' AND is_nullable = 'NO'
+               AND column_type NOT LIKE '%unsigned%' AND extra LIKE '%auto_increment%'
+             WHEN column_name IN ('user_id','file_id','original_node_id') THEN
+               data_type = 'bigint' AND is_nullable = 'NO' AND column_type NOT LIKE '%unsigned%'
+             WHEN column_name = 'chapter_title' THEN data_type = 'varchar' AND is_nullable = 'NO'
+               AND character_maximum_length &gt;= 500 AND character_set_name = 'utf8mb4'
+             WHEN column_name IN ('question','reference_answer') THEN data_type = 'text'
+               AND is_nullable = 'NO' AND character_set_name = 'utf8mb4'
+             WHEN column_name = 'sources_snapshot' THEN data_type = 'json' AND is_nullable = 'NO'
+             WHEN column_name = 'source_hash' THEN data_type = 'char'
+               AND is_nullable = 'NO' AND character_maximum_length = 64
+             WHEN column_name = 'answer' THEN data_type = 'text'
+               AND is_nullable = 'YES' AND column_default IS NULL AND character_set_name = 'utf8mb4'
+             WHEN column_name = 'reference_revealed' THEN data_type = 'tinyint' AND is_nullable = 'NO'
+             WHEN column_name = 'answered_after_reveal' THEN data_type = 'tinyint'
+               AND is_nullable = 'YES' AND column_default IS NULL
+             WHEN column_name = 'prompt_version' THEN data_type = 'varchar' AND is_nullable = 'NO'
+               AND character_maximum_length &gt;= 64 AND character_set_name = 'utf8mb4'
+             WHEN column_name = 'generation_model' THEN data_type = 'varchar' AND is_nullable = 'NO'
+               AND character_maximum_length &gt;= 128 AND character_set_name = 'utf8mb4'
+             WHEN column_name = 'generated_at' THEN data_type = 'datetime' AND is_nullable = 'NO'
+             WHEN column_name = 'answered_at' THEN data_type = 'datetime'
+               AND is_nullable = 'YES' AND column_default IS NULL
+             ELSE FALSE END) = 16
+        AND EXISTS (SELECT 1 FROM information_schema.tables
+                    WHERE table_schema = DATABASE() AND table_name = 'learning_record' AND engine = 'InnoDB')
+        AND (SELECT COUNT(*) FROM information_schema.statistics
+             WHERE table_schema = DATABASE() AND table_name = 'learning_record' AND index_name = 'PRIMARY') = 1
+        AND EXISTS (SELECT 1 FROM information_schema.statistics
+                    WHERE table_schema = DATABASE() AND table_name = 'learning_record'
+                      AND index_name = 'PRIMARY' AND column_name = 'id')
+        AND (SELECT COUNT(*) FROM information_schema.key_column_usage
+             WHERE table_schema = DATABASE() AND table_name = 'learning_record'
+               AND referenced_table_name IS NOT NULL) = 2
+        AND
+        (SELECT COUNT(*) FROM information_schema.key_column_usage k
+         JOIN information_schema.referential_constraints r
+           ON r.constraint_schema = k.constraint_schema AND r.constraint_name = k.constraint_name
+         WHERE k.table_schema = DATABASE() AND k.referenced_table_schema = DATABASE()
+           AND k.table_name = 'learning_record' AND r.delete_rule = 'CASCADE'
+           AND ((k.column_name = 'user_id' AND k.referenced_table_name = 'user' AND k.referenced_column_name = 'id')
+             OR (k.column_name = 'file_id' AND k.referenced_table_name = 'knowledge_file' AND k.referenced_column_name = 'id'))) = 2
+    </select>
+
+    <sql id="ownedJoins">
+        JOIN knowledge_file f ON f.id = r.file_id
+        JOIN knowledge k ON k.id = f.knowledge_id
+    </sql>
+    <sql id="ownedScope">r.user_id = #{userId} AND k.user_id = #{userId}</sql>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="record.id">
+        INSERT INTO learning_record
+        (user_id,file_id,original_node_id,chapter_title,question,reference_answer,sources_snapshot,
+         source_hash,reference_revealed,prompt_version,generation_model,generated_at)
+        SELECT #{record.userId},#{record.fileId},#{record.originalNodeId},#{record.chapterTitle},
+         #{record.question},#{record.referenceAnswer},#{record.sourcesSnapshot},#{record.sourceHash},
+         FALSE,#{record.promptVersion},#{record.generationModel},#{record.generatedAt}
+        FROM knowledge_file f JOIN knowledge k ON k.id = f.knowledge_id
+        WHERE f.id = #{record.fileId} AND k.user_id = #{record.userId}
+    </insert>
+
+    <select id="selectById" resultType="com.yansheng.aiknowledgebase.entity.LearningRecordEntity">
+        SELECT r.* FROM learning_record r <include refid="ownedJoins"/>
+        WHERE r.id = #{id} AND <include refid="ownedScope"/>
+    </select>
+
+    <select id="selectRecent" resultType="com.yansheng.aiknowledgebase.entity.LearningRecordEntity">
+        SELECT r.* FROM learning_record r <include refid="ownedJoins"/>
+        WHERE <include refid="ownedScope"/>
+        <if test="fileId != null">AND r.file_id = #{fileId}</if>
+        ORDER BY r.generated_at DESC, r.id DESC LIMIT 20
+    </select>
+
+    <select id="selectDueReviews" resultType="com.yansheng.aiknowledgebase.vo.LearningReviewItemVO">
+        SELECT q.*, DATE_ADD(q.last_answered_at, INTERVAL 24 HOUR) AS due_at
+        FROM (
+            SELECT r.id AS record_id, f.knowledge_id, r.file_id, f.file_name,
+                r.chapter_title AS title, r.question,
+                GREATEST(r.answered_at, COALESCE(
+                    (SELECT MAX(a.answered_at) FROM learning_answer_attempt a WHERE a.record_id = r.id),
+                    r.answered_at)) AS last_answered_at
+            FROM learning_record r <include refid="ownedJoins"/>
+            WHERE <include refid="ownedScope"/> AND r.answer IS NOT NULL AND r.answered_at IS NOT NULL
+        ) q
+        WHERE q.last_answered_at &lt;= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 24 HOUR)
+        ORDER BY q.last_answered_at ASC, q.record_id ASC LIMIT 20
+    </select>
+
+    <update id="saveAnswer">
+        UPDATE learning_record r <include refid="ownedJoins"/>
+        SET r.answer = #{answer}, r.answered_after_reveal = r.reference_revealed,
+            r.answered_at = CURRENT_TIMESTAMP
+        WHERE r.id = #{id} AND <include refid="ownedScope"/> AND r.answer IS NULL
+    </update>
+
+    <update id="reveal">
+        UPDATE learning_record r <include refid="ownedJoins"/>
+        SET r.reference_revealed = TRUE
+        WHERE r.id = #{id} AND <include refid="ownedScope"/>
+    </update>
+
+    <delete id="delete">
+        DELETE r FROM learning_record r <include refid="ownedJoins"/>
+        WHERE r.id = #{id} AND <include refid="ownedScope"/>
+    </delete>
+</mapper>

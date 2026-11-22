@@ -46,7 +46,7 @@ userVO.setUsername(userEntity.getUsername());
 
     @Override
     public void register(UserRegisterDTO dto) {
-        if (dto.getUsername() == null || dto.getUsername().isBlank()) {
+        if (dto == null || dto.getUsername() == null || dto.getUsername().isBlank()) {
             throw new BusinessException("用户名不能为空");
         }
         if (dto.getPassword() == null || dto.getPassword().isBlank()) {
@@ -66,6 +66,9 @@ userMapper.insert(user);
 
     @Override
     public String login(LoginDTO dto) {
+        if (dto == null || dto.getUsername() == null || dto.getUsername().isBlank()) {
+            throw new BusinessException("用户名或密码错误");
+        }
         // 登录防刷:同一用户名失败 5 次,锁定 10 分钟(Redis 计数)
         String failKey = "login:fail:" + dto.getUsername();
         Object failCount = redisTemplate.opsForValue().get(failKey);
@@ -74,7 +77,8 @@ userMapper.insert(user);
         }
 
         UserEntity userEntity = userMapper.getUserByName(dto.getUsername());
-        if (userEntity == null || !passwordEncoder.matches(dto.getPassword(), userEntity.getPassword())) {
+        if (userEntity == null || dto.getPassword() == null
+                || !passwordEncoder.matches(dto.getPassword(), userEntity.getPassword())) {
             // 统一错误信息,避免"用户不存在/密码错误"差异被用于枚举有效用户名
             Long cnt = redisTemplate.opsForValue().increment(failKey);
             if (cnt != null && cnt == 1L) {

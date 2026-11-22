@@ -6,12 +6,12 @@ package com.yansheng.aiknowledgebase.entity;
  */
 public enum FileStatus {
 
-    /** 上传成功,正在解析/切片/向量化 */
+    /** 上传或笔记已保存，正在解析/切片/向量化/清理旧版 */
     PROCESSING,
 
-    /** 全链路处理完成,可检索 */
+    /** 主索引写入且回读完整、旧版清理完成；可选大纲可降级 */
     SUCCESS,
 
-    /** 处理失败(旧版本会保留,见 FileServiceImpl 覆盖策略) */
+    /** 处理或旧向量清理失败；保留chunks，外部清理失败保留旧版本地ID供重试 */
     FAILED
 }

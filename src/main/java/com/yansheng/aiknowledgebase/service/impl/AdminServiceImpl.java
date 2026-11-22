@@ -11,6 +11,8 @@ import com.yansheng.aiknowledgebase.vo.AdminOverviewVO;
 import com.yansheng.aiknowledgebase.vo.AdminUserPageVO;
 import com.yansheng.aiknowledgebase.vo.AdminUserVO;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.beans.factory.annotation.Autowired;
+import com.yansheng.aiknowledgebase.service.MemoryPersistence;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -49,6 +51,11 @@ public class AdminServiceImpl implements AdminService {
         this.adminMapper = adminMapper;
         this.userMapper = userMapper;
     }
+
+    @Value("${memory.persistence.enabled:false}")
+    private boolean durableMemoryEnabled;
+    private MemoryPersistence memoryPersistence;
+    @Autowired(required=false) public void setMemoryPersistence(MemoryPersistence persistence) { this.memoryPersistence=persistence; }
 
     @Override
     public boolean isAdmin(String username) {
@@ -194,6 +201,14 @@ public class AdminServiceImpl implements AdminService {
             throw new BusinessException("不能删除自己");
         }
 
+        if (durableMemoryEnabled && memoryPersistence == null) {
+            throw new BusinessException("记忆持久化暂不可用");
+        }
+        if(memoryPersistence!=null)memoryPersistence.deleteUser(id,()->deleteUserGuarded(id));
+        else deleteUserGuarded(id);
+    }
+
+    private int deleteUserGuarded(long id) {
         AdminUserVO target = adminMapper.selectUserById(id);
         if (target == null) {
             throw new BusinessException("用户不存在");
@@ -205,7 +220,7 @@ public class AdminServiceImpl implements AdminService {
         }
 
         ensureNotRemovingLastEffectiveAdmin(target.getUsername(), target.getRole());
-        adminMapper.deleteUser(id);
+        return adminMapper.deleteUser(id);
     }
 
     /**

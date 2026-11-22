@@ -80,6 +80,7 @@
         file_url,
         knowledge_id,
         status,
+        error_msg,
         create_time,
         update_time
         FROM knowledge_file
@@ -120,4 +121,94 @@
         ORDER BY id
         LIMIT #{limit} OFFSET #{offset}
     </select>
+    <!-- Optional retry SQL: the original read/list/save statements do not require the new column. -->
+    <select id="hasFailureStageColumn" resultType="int">
+        SELECT COUNT(*) FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'knowledge_file' AND COLUMN_NAME = 'failure_stage'
+    </select>
+    <select id="selectFailureStages" resultType="com.yansheng.aiknowledgebase.entity.FileEntity">
+        SELECT id, failure_stage FROM knowledge_file WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+    <select id="selectForUpdate" resultType="com.yansheng.aiknowledgebase.entity.FileEntity">
+        SELECT * FROM knowledge_file WHERE id=#{id} FOR UPDATE
+    </select>
+    <select id="lockCleanupParent" resultType="long">
+        SELECT id FROM knowledge WHERE id=#{knowledgeId} AND user_id=#{userId} FOR UPDATE
+    </select>
+    <select id="lockCleanupFiles" resultType="com.yansheng.aiknowledgebase.entity.FileEntity">
+        SELECT * FROM knowledge_file WHERE knowledge_id=#{knowledgeId} ORDER BY id FOR UPDATE
+    </select>
+    <update id="claimCleanup">
+        UPDATE knowledge_file SET status='PROCESSING',update_time=NOW()
+        <if test="withStage">, failure_stage='CLEANUP'</if>
+        <if test="withRecovery">, operation_kind=NULL,claim_token=NULL,claim_until=NULL</if>
+        WHERE id=#{id} AND knowledge_id=#{knowledgeId} AND status=#{expectedStatus}
+    </update>
+    <update id="claimTerminal">
+        UPDATE knowledge_file SET status='PROCESSING', update_time=NOW()
+        WHERE id=#{id} AND knowledge_id=#{knowledgeId} AND status=#{expectedStatus}
+    </update>
+    <update id="finishClaim">
+        UPDATE knowledge_file SET status=#{status}, error_msg=#{errorMsg}, update_time=NOW()
+        <if test="withStage">, failure_stage=#{failureStage}</if>
+        WHERE id=#{id} AND knowledge_id=#{knowledgeId} AND status='PROCESSING'
+        <if test="withStage">AND failure_stage &lt;=&gt; #{expectedStage}</if>
+    </update>
+    <update id="updateStatusWithStage">
+        UPDATE knowledge_file SET status=#{status}, error_msg=#{errorMsg}, failure_stage=#{failureStage}, update_time=NOW()
+        WHERE id=#{id}
+    </update>
+    <update id="claimTerminalClearingRecovery">
+        UPDATE knowledge_file SET status='PROCESSING',operation_kind=NULL,claim_token=NULL,claim_until=NULL,update_time=NOW()
+        WHERE id=#{id} AND knowledge_id=#{knowledgeId} AND status=#{expectedStatus}
+    </update>
+    <select id="hasSavedChunks" resultType="boolean">
+        SELECT EXISTS(SELECT 1 FROM knowledge_chunk WHERE file_id=#{id})
+    </select>
+    <!-- Optional recovery capability: legacy reads and writes never project these nullable fields. -->
+    <select id="hasRetryRecoveryColumns" resultType="boolean">
+        SELECT COUNT(*)=4 FROM information_schema.COLUMNS
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='knowledge_file' AND CASE
+          WHEN COLUMN_NAME='failure_stage' THEN DATA_TYPE='varchar' AND CHARACTER_MAXIMUM_LENGTH &gt;= 32 AND IS_NULLABLE='YES'
+          WHEN COLUMN_NAME='operation_kind' THEN DATA_TYPE='varchar' AND CHARACTER_MAXIMUM_LENGTH=32 AND CHARACTER_SET_NAME='ascii' AND COLLATION_NAME='ascii_bin' AND IS_NULLABLE='YES'
+          WHEN COLUMN_NAME='claim_token' THEN DATA_TYPE='char' AND CHARACTER_MAXIMUM_LENGTH=36 AND CHARACTER_SET_NAME='ascii' AND COLLATION_NAME='ascii_bin' AND IS_NULLABLE='YES'
+          WHEN COLUMN_NAME='claim_until' THEN DATA_TYPE='datetime' AND DATETIME_PRECISION=6 AND IS_NULLABLE='YES'
+          ELSE FALSE END
+    </select>
+    <select id="selectRetryRecoveryMetadata" resultType="com.yansheng.aiknowledgebase.entity.FileEntity">
+        SELECT f.id,f.operation_kind,f.claim_token,f.claim_until,
+               COALESCE(f.claim_until &lt;= CURRENT_TIMESTAMP(6),FALSE) AS retry_recovery_expired
+        FROM knowledge_file f JOIN knowledge k ON k.id=f.knowledge_id JOIN `user` u ON u.id=k.user_id
+        WHERE f.user_id=#{userId} AND k.user_id=#{userId} AND f.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
+    </select>
+    <select id="lockRetryOwner" resultType="long">
+        SELECT u.id FROM `user` u JOIN knowledge k ON k.user_id=u.id
+        WHERE u.id=#{userId} AND k.id=#{knowledgeId} FOR UPDATE
+    </select>
+    <sql id="retryRecoveryOwner">
+        id=#{id} AND knowledge_id=#{knowledgeId} AND user_id=#{userId}
+        AND EXISTS(SELECT 1 FROM knowledge k JOIN `user` u ON u.id=k.user_id WHERE k.id=#{knowledgeId} AND k.user_id=#{userId})
+    </sql>
+    <sql id="liveRetryRecovery">
+        <include refid="retryRecoveryOwner"/> AND status='PROCESSING' AND failure_stage='INDEX'
+        AND operation_kind='RETRY_INDEX' AND claim_token=#{token} AND claim_until &gt; CURRENT_TIMESTAMP(6)
+    </sql>
+    <update id="claimRetryRecovery">
+        UPDATE knowledge_file SET status='PROCESSING',error_msg=NULL,operation_kind='RETRY_INDEX',
+          claim_token=#{token},claim_until=TIMESTAMPADD(SECOND,#{leaseSeconds},CURRENT_TIMESTAMP(6)),update_time=NOW()
+        WHERE <include refid="retryRecoveryOwner"/> AND failure_stage='INDEX'
+        AND (status='FAILED' OR (status='PROCESSING' AND operation_kind='RETRY_INDEX'
+             AND claim_token=#{previousToken} AND claim_until &lt;= CURRENT_TIMESTAMP(6)))
+    </update>
+    <update id="renewRetryRecovery">
+        UPDATE knowledge_file SET claim_until=TIMESTAMPADD(SECOND,#{leaseSeconds},CURRENT_TIMESTAMP(6)),update_time=NOW()
+        WHERE <include refid="liveRetryRecovery"/>
+    </update>
+    <update id="finishRetryRecovery">
+        UPDATE knowledge_file SET status=#{status},error_msg=#{errorMsg},
+          failure_stage=IF(#{status}='FAILED','INDEX',NULL),operation_kind=NULL,claim_token=NULL,claim_until=NULL,update_time=NOW()
+        WHERE <include refid="liveRetryRecovery"/>
+    </update>
 </mapper>

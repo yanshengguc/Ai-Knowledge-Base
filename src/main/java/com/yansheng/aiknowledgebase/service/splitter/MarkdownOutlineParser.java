@@ -15,7 +15,7 @@ import java.util.regex.Pattern;
  */
 public class MarkdownOutlineParser {
 
-    private static final Pattern FENCE = Pattern.compile("^ {0,3}([`~]{3,})(.*)$");
+    private static final Pattern FENCE = Pattern.compile("^ {0,3}(`{3,}|~{3,})(.*)$");
     private static final Pattern HEADING = Pattern.compile("^ {0,3}(#{1,6})[ \\t]+(.+?)\\s*$");
 
     /**
@@ -37,11 +37,13 @@ public class MarkdownOutlineParser {
             String line = markdown.substring(lineStart, lineEnd);
 
             Matcher fenceMatcher = FENCE.matcher(line);
-            if (fenceMatcher.matches() && isUniformFence(fenceMatcher.group(1))) {
+            if (fenceMatcher.matches()) {
                 String marker = fenceMatcher.group(1);
                 String suffix = fenceMatcher.group(2);
                 if (fenceMarker == null) {
-                    fenceMarker = marker;
+                    if (marker.charAt(0) == '~' || suffix.indexOf('`') < 0) {
+                        fenceMarker = marker;
+                    }
                 } else if (marker.charAt(0) == fenceMarker.charAt(0)
                         && marker.length() >= fenceMarker.length()
                         && suffix.isBlank()) {
@@ -88,21 +90,13 @@ public class MarkdownOutlineParser {
     }
 
     private int findLineBreak(String markdown, int start) {
-        int lf = markdown.indexOf('\n', start);
-        int cr = markdown.indexOf('\r', start);
-        if (lf < 0) return cr;
-        if (cr < 0) return lf;
-        return Math.min(lf, cr);
-    }
-
-    private boolean isUniformFence(String marker) {
-        char first = marker.charAt(0);
-        for (int i = 1; i < marker.length(); i++) {
-            if (marker.charAt(i) != first) {
-                return false;
+        for (int i = start; i < markdown.length(); i++) {
+            char current = markdown.charAt(i);
+            if (current == '\r' || current == '\n') {
+                return i;
             }
         }
-        return true;
+        return -1;
     }
 
     private String stripClosingHashes(String rawTitle) {

@@ -1,6 +1,8 @@
 package com.yansheng.aiknowledgebase;
 
+import com.yansheng.aiknowledgebase.common.RedisKey;
 import com.yansheng.aiknowledgebase.dto.KnowledgeAddDTO;
+import com.yansheng.aiknowledgebase.dto.KnowledgeUpdateDTO;
 import com.yansheng.aiknowledgebase.entity.ChunkEntity;
 import com.yansheng.aiknowledgebase.entity.FileEntity;
 import com.yansheng.aiknowledgebase.entity.KnowledgeEntity;
@@ -16,10 +18,12 @@ import com.yansheng.aiknowledgebase.utils.UserContext;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.RedisTemplate;
 
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -34,6 +38,7 @@ class KnowledgeAddValidationTest {
     private FileMapper fileMapper;
     private DocumentService documentService;
     private ChunkMapper chunkMapper;
+    private RedisTemplate<String, Object> redisTemplate;
     private KnowledgeServiceImpl knowledgeService;
 
     @BeforeEach
@@ -43,13 +48,14 @@ class KnowledgeAddValidationTest {
         fileMapper = mock(FileMapper.class);
         documentService = mock(DocumentService.class);
         chunkMapper = mock(ChunkMapper.class);
+        redisTemplate = mock(RedisTemplate.class);
         knowledgeService = new KnowledgeServiceImpl(
                 knowledgeMapper,
                 fileMapper,
                 chunkMapper,
                 mock(VectorStoreService.class),
                 documentService,
-                mock(RedisTemplate.class));
+                redisTemplate);
     }
 
     @AfterEach
@@ -128,11 +134,19 @@ class KnowledgeAddValidationTest {
         knowledge.setUserId(1L);
         when(knowledgeMapper.selectById(10L)).thenReturn(knowledge);
 
+        // Model the generated key and one updated row, as the real mapper does.
+        doAnswer(invocation -> {
+            invocation.<FileEntity>getArgument(0).setId(100L);
+            return null;
+        }).when(fileMapper).saveFile(any());
+        when(fileMapper.updateStatus(100L, "SUCCESS", null)).thenReturn(1);
+
         knowledgeService.createNote(10L, "我的笔记", "这是一篇关于 RAG 的笔记内容,记录我的学习心得。", null);
 
         // 归属校验通过 + 同步索引(写优先:写完立刻可检索)
         verify(fileMapper).saveFile(any());
-        verify(documentService).indexPlainText(any(), eq("这是一篇关于 RAG 的笔记内容,记录我的学习心得。"));
+        verify(documentService).indexPlainText(eq(100L), eq("这是一篇关于 RAG 的笔记内容,记录我的学习心得。"));
+        verify(fileMapper).updateStatus(100L, "SUCCESS", null);
 
         // 越权:别人建笔记必须拒绝
         UserEntity other = new UserEntity();
@@ -186,5 +200,100 @@ class KnowledgeAddValidationTest {
         assertTrue(md.indexOf("第一段") < md.indexOf("第二段"), "切片应按 chunkIndex 顺序拼接");
         // 普通上传的 md 文件:只有清单行,不拼正文(无 chunk)
         assertTrue(md.contains("讲义.md [SUCCESS]"), "上传文件应保留清单行");
+    }
+
+    @Test
+    void updateShouldRejectNullDtoOrBlankFields() {
+        assertThrows(BusinessException.class, () -> knowledgeService.updateKnowledge(10L, null));
+
+        KnowledgeUpdateDTO blankTitle = new KnowledgeUpdateDTO();
+        blankTitle.setTitle("   ");
+        blankTitle.setContent("正文");
+        assertThrows(BusinessException.class, () -> knowledgeService.updateKnowledge(10L, blankTitle));
+
+        KnowledgeUpdateDTO blankContent = new KnowledgeUpdateDTO();
+        blankContent.setTitle("标题");
+        blankContent.setContent("  ");
+        assertThrows(BusinessException.class, () -> knowledgeService.updateKnowledge(10L, blankContent));
+
+        verify(knowledgeMapper, never()).update(any());
+    }
+
+    @Test
+    void updateShouldRejectTitleOfOnlyHtmlTagsAfterStrip() {
+        UserEntity user = new UserEntity();
+        user.setId(1L);
+        user.setUsername("tester");
+        UserContext.set(user);
+
+        KnowledgeEntity owned = new KnowledgeEntity();
+        owned.setId(10L);
+        owned.setUserId(1L);
+        owned.setAuthor("tester");
+        when(knowledgeMapper.selectById(10L)).thenReturn(owned);
+
+        KnowledgeUpdateDTO scriptOnly = new KnowledgeUpdateDTO();
+        scriptOnly.setTitle("<script>alert(1)</script>");
+        scriptOnly.setContent("正文");
+        BusinessException ex1 = assertThrows(BusinessException.class,
+                () -> knowledgeService.updateKnowledge(10L, scriptOnly));
+        assertEquals("标题不能为空", ex1.getMessage());
+
+        KnowledgeUpdateDTO tagsOnly = new KnowledgeUpdateDTO();
+        tagsOnly.setTitle("<b></b>");
+        tagsOnly.setContent("正文");
+        BusinessException ex2 = assertThrows(BusinessException.class,
+                () -> knowledgeService.updateKnowledge(10L, tagsOnly));
+        assertEquals("标题不能为空", ex2.getMessage());
+
+        verify(knowledgeMapper, never()).update(any());
+    }
+
+    @Test
+    void updateShouldStripHtmlTagsAndPersistSanitizedTitle() {
+        UserEntity user = new UserEntity();
+        user.setId(1L);
+        user.setUsername("tester");
+        UserContext.set(user);
+
+        KnowledgeEntity owned = new KnowledgeEntity();
+        owned.setId(10L);
+        owned.setUserId(1L);
+        owned.setAuthor("tester");
+        when(knowledgeMapper.selectById(10L)).thenReturn(owned);
+        when(knowledgeMapper.update(any())).thenReturn(1);
+
+        KnowledgeUpdateDTO dto = new KnowledgeUpdateDTO();
+        dto.setTitle("<b>Clean</b><script>x</script>Title");
+        dto.setContent("body");
+        dto.setCategory("cat");
+
+        knowledgeService.updateKnowledge(10L, dto);
+
+        ArgumentCaptor<KnowledgeEntity> captor = ArgumentCaptor.forClass(KnowledgeEntity.class);
+        verify(knowledgeMapper).update(captor.capture());
+        assertEquals("CleanTitle", captor.getValue().getTitle());
+        assertEquals("body", captor.getValue().getContent());
+        verify(redisTemplate).delete(RedisKey.knowledge(10L));
+    }
+
+    @Test
+    void updateShouldRejectMissingUserContext() {
+        UserContext.remove();
+
+        KnowledgeEntity existing = new KnowledgeEntity();
+        existing.setId(10L);
+        existing.setUserId(1L);
+        existing.setAuthor("tester");
+        when(knowledgeMapper.selectById(10L)).thenReturn(existing);
+
+        KnowledgeUpdateDTO dto = new KnowledgeUpdateDTO();
+        dto.setTitle("Valid Title");
+        dto.setContent("Valid Content");
+
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> knowledgeService.updateKnowledge(10L, dto));
+        assertEquals("权限不足", ex.getMessage());
+        verify(knowledgeMapper, never()).update(any());
     }
 }

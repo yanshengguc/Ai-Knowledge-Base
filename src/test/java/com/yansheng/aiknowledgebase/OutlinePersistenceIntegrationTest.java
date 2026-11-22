@@ -109,7 +109,8 @@ class OutlinePersistenceIntegrationTest {
             OutlineMapper outlineMapper = session.getMapper(OutlineMapper.class);
             ChunkMapper chunkMapper = session.getMapper(ChunkMapper.class);
             OutlineIndexServiceImpl service =
-                    new OutlineIndexServiceImpl(outlineMapper, chunkMapper, null, null, null);
+                    new OutlineIndexServiceImpl(outlineMapper, chunkMapper, null, null, null,
+                            org.mockito.Mockito.mock(org.springframework.transaction.PlatformTransactionManager.class));
 
             int nodeCount = service.indexFile(fileId, MARKDOWN);
             assertEquals(5, nodeCount, "5 个标题节点(含空父标题)");

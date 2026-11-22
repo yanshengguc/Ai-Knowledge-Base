@@ -2,6 +2,11 @@ package com.yansheng.aiknowledgebase.service.impl;
 
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.mapper.FileMapper;
+import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
+import org.springframework.beans.factory.annotation.Autowired;
+import java.util.Map;
+import java.util.HashMap;
+import java.util.Objects;
 import com.yansheng.aiknowledgebase.service.EmbeddingService;
 import com.yansheng.aiknowledgebase.service.VectorSearchService;
 import com.yansheng.aiknowledgebase.service.VectorStoreService;
@@ -30,6 +35,8 @@ public class VectorSearchServiceImpl implements VectorSearchService {
     private final VectorStoreService vectorStoreService;
     private final RedisTemplate<String, Object> redisTemplate;
     private final FileMapper fileMapper;
+    private ChunkMapper chunkMapper;
+    @Autowired public void setChunkMapper(ChunkMapper mapper) { this.chunkMapper = mapper; }
 
     public VectorSearchServiceImpl(EmbeddingService embeddingService,
                                    VectorStoreService vectorStoreService,
@@ -63,7 +70,26 @@ public class VectorSearchServiceImpl implements VectorSearchService {
                 .collect(Collectors.joining(" OR "));
 
         float[] queryVector = embedWithCache(query);
-        return vectorStoreService.search(queryVector, topK, filter);
+        List<SearchResult> candidates = vectorStoreService.search(queryVector, topK, filter);
+        if (chunkMapper == null) throw new IllegalStateException("认证向量候选无法确认当前来源");
+        if (candidates == null) throw new IllegalStateException("向量候选结果未确认");
+        List<Long> ids = candidates.stream().filter(Objects::nonNull).map(SearchResult::getChunkId)
+                .filter(Objects::nonNull).distinct().toList();
+        if (ids.isEmpty()) return new ArrayList<>();
+        List<SearchResult> current = chunkMapper.selectSearchResultsByIds(userId, ids);
+        if (current == null) throw new IllegalStateException("认证向量候选来源未确认");
+        Map<Long, SearchResult> byId = new HashMap<>();
+        for (SearchResult row : current) if (row != null) byId.put(row.getChunkId(), row);
+        List<SearchResult> verified = new ArrayList<>();
+        for (SearchResult candidate : candidates) {
+            if (candidate == null || candidate.getChunkId() == null || candidate.getFileId() == null) continue;
+            SearchResult row = byId.get(candidate.getChunkId());
+            if (row == null || row.getContent() == null || !candidate.getFileId().equals(row.getFileId())) continue;
+            SearchResult safe = new SearchResult(row.getFileId(), row.getChunkId(), row.getContent(), candidate.getScore());
+            safe.setChunkIndex(row.getChunkIndex());
+            verified.add(safe);
+        }
+        return verified;
     }
 
     private float[] embedWithCache(String query) {

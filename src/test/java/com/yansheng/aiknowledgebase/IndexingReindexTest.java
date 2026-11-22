@@ -10,7 +10,7 @@ import org.junit.jupiter.api.Test;
 
 import java.util.List;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
@@ -47,6 +47,7 @@ class IndexingReindexTest {
         when(embeddingService.embedBatch(anyList())).thenReturn(
                 List.of(new float[]{1f, 2f}, new float[]{3f, 4f}));
 
+        when(vectorStoreService.countExisting(anyList())).thenReturn(2);
         indexingService.reindexFile(7L);
 
         verify(embeddingService).embedBatch(anyList());
@@ -54,10 +55,10 @@ class IndexingReindexTest {
     }
 
     @Test
-    void reindexWithNoChunksShouldDoNothing() {
+    void reindexWithNoChunksMustNotReportCompletion() {
         when(chunkMapper.selectByFileId(7L)).thenReturn(List.of());
 
-        assertDoesNotThrow(() -> indexingService.reindexFile(7L));
+        assertThrows(IllegalStateException.class, () -> indexingService.reindexFile(7L));
 
         verify(embeddingService, never()).embedBatch(anyList());
         verify(vectorStoreService, never()).insertBatch(any(), anyList(), anyList());

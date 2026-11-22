@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yansheng.aiknowledgebase.mapper.LearningFeedbackHistoryMapper">
+    <select id="schemaAvailable" resultType="boolean">
+        SELECT
+        (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='learning_feedback_history')=8
+        AND (SELECT COUNT(*) FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='learning_feedback_history' AND CASE
+          WHEN column_name='record_id' THEN data_type='bigint' AND is_nullable='NO' AND column_type NOT LIKE '%unsigned%'
+          WHEN column_name='request_id' THEN data_type='char' AND character_maximum_length=36 AND is_nullable='NO' AND collation_name='ascii_bin'
+          WHEN column_name='input_hash' THEN data_type='char' AND character_maximum_length=64 AND is_nullable='NO' AND collation_name='ascii_bin'
+          WHEN column_name='state' THEN data_type='varchar' AND character_maximum_length=16 AND is_nullable='NO' AND collation_name='ascii_bin'
+          WHEN column_name='result_json' THEN data_type='json' AND is_nullable='YES'
+          WHEN column_name='questioned' THEN data_type='tinyint' AND is_nullable='NO' AND column_default='0'
+          WHEN column_name='created_at' THEN data_type='datetime' AND is_nullable='NO'
+          WHEN column_name='completed_at' THEN data_type='datetime' AND is_nullable='YES'
+          ELSE FALSE END)=8
+        AND EXISTS(SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='learning_feedback_history' AND engine='InnoDB')
+        AND (SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='learning_feedback_history' AND index_name='PRIMARY')=1
+        AND EXISTS(SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE() AND table_name='learning_feedback_history' AND index_name='PRIMARY' AND column_name='record_id' AND sub_part IS NULL)
+        AND (SELECT COUNT(*) FROM information_schema.key_column_usage WHERE table_schema=DATABASE() AND table_name='learning_feedback_history' AND referenced_table_name IS NOT NULL)=1
+        AND EXISTS(SELECT 1 FROM information_schema.key_column_usage k JOIN information_schema.referential_constraints r
+          ON r.constraint_schema=k.constraint_schema AND r.constraint_name=k.constraint_name
+          WHERE k.table_schema=DATABASE() AND k.referenced_table_schema=DATABASE() AND k.table_name='learning_feedback_history'
+          AND k.column_name='record_id' AND k.referenced_table_name='learning_record' AND k.referenced_column_name='id' AND r.delete_rule='CASCADE')
+    </select>
+    <sql id="ownedJoins">JOIN learning_record r ON r.id=h.record_id JOIN knowledge_file f ON f.id=r.file_id JOIN knowledge k ON k.id=f.knowledge_id</sql>
+    <sql id="ownedScope">r.user_id=#{userId} AND k.user_id=#{userId}</sql>
+    <select id="selectOwned" resultType="com.yansheng.aiknowledgebase.entity.LearningFeedbackHistoryEntity">
+        SELECT h.* FROM learning_feedback_history h <include refid="ownedJoins"/>
+        WHERE h.record_id=#{recordId} AND <include refid="ownedScope"/>
+    </select>
+    <insert id="claim">
+        INSERT INTO learning_feedback_history(record_id,request_id,input_hash,state)
+        SELECT r.id,#{requestId},#{inputHash},'PENDING' FROM learning_record r
+        JOIN knowledge_file f ON f.id=r.file_id JOIN knowledge k ON k.id=f.knowledge_id
+        WHERE r.id=#{recordId} AND <include refid="ownedScope"/> AND r.answer IS NOT NULL AND r.reference_revealed=TRUE
+    </insert>
+    <update id="complete">
+        UPDATE learning_feedback_history h <include refid="ownedJoins"/>
+        SET h.state='SUCCEEDED',h.result_json=#{result},h.completed_at=CURRENT_TIMESTAMP
+        WHERE h.record_id=#{recordId} AND <include refid="ownedScope"/> AND h.request_id=#{requestId}
+          AND h.input_hash=#{inputHash} AND h.state='PENDING'
+    </update>
+    <update id="markUnknown">
+        UPDATE learning_feedback_history h <include refid="ownedJoins"/>
+        SET h.state='UNKNOWN',h.completed_at=CURRENT_TIMESTAMP
+        WHERE h.record_id=#{recordId} AND <include refid="ownedScope"/> AND h.request_id=#{requestId} AND h.state='PENDING'
+    </update>
+    <update id="setQuestioned">
+        UPDATE learning_feedback_history h <include refid="ownedJoins"/>
+        SET h.questioned=#{questioned}
+        WHERE h.record_id=#{recordId} AND <include refid="ownedScope"/> AND h.state='SUCCEEDED'
+    </update>
+</mapper>

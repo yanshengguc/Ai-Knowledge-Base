@@ -66,6 +66,9 @@ class FileServiceImplTest {
         user.setId(1L);
         user.setUsername("tester");
         UserContext.set(user);
+        var rows = new java.util.LinkedHashMap<Long,FileEntity>(); rows.put(99L,oldFile());
+        var operations = new FileOperationClaimTest.Store(fileMapper,rows);fileService.setFileOperations(operations.ops);
+        doAnswer(c->{FileEntity row=c.getArgument(0);row.setId(100L);rows.put(100L,FileOperationClaimTest.copy(row));return null;}).when(fileMapper).saveFile(any());
     }
 
     @AfterEach
@@ -84,6 +87,7 @@ class FileServiceImplTest {
     private FileEntity oldFile() {
         FileEntity f = new FileEntity();
         f.setId(99L);
+        f.setStatus("SUCCESS");
         f.setFileName("report.pdf");
         f.setFileUrl("http://oss/old/report.pdf");
         f.setKnowledgeId(10L);
@@ -117,7 +121,7 @@ class FileServiceImplTest {
         verify(fileMapper).deleteById(99L);
         verify(ossService).delete("http://oss/old/report.pdf");
         verify(vectorStoreService).deleteByFileId(99L);
-        verify(fileMapper).updateStatus(any(), eq("SUCCESS"), isNull());
+        verify(fileMapper).updateStatusWithStage(any(), eq("SUCCESS"), isNull(), isNull());
     }
 
     @Test
@@ -134,6 +138,6 @@ class FileServiceImplTest {
         verify(chunkMapper, never()).deleteByFileId(99L);
         verify(fileMapper, never()).deleteById(99L);
         verify(ossService, never()).delete(any());
-        verify(fileMapper).updateStatus(any(), eq("FAILED"), eq("解析失败"));
+        verify(fileMapper).updateStatusWithStage(any(), eq("FAILED"), eq("解析失败"),eq("UNKNOWN"));
     }
 }

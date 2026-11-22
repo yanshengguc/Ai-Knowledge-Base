@@ -1,5 +1,6 @@
 -- Ai-Knowledge-Base 建表脚本（MySQL 8.x，utf8mb4）
--- 执行方式：mysql -u root -p < docs/schema.sql
+-- 仅用于空白新库首次初始化；前置与边界见 docs/database-bootstrap.md。
+-- 已有库不要重跑本脚本，也不要忽略错误继续执行。
 
 CREATE DATABASE IF NOT EXISTS ai_knowledge_base
     DEFAULT CHARACTER SET utf8mb4
@@ -39,6 +40,8 @@ CREATE TABLE IF NOT EXISTS knowledge_file (
     file_url VARCHAR(500),
     knowledge_id BIGINT NOT NULL,
     status VARCHAR(20) DEFAULT 'PROCESSING' COMMENT 'PROCESSING/SUCCESS/FAILED',
+    error_msg VARCHAR(500) NULL,
+    failure_stage VARCHAR(32) NULL COMMENT 'INDEX/INDEX_REPLACEMENT/CLEANUP/UNKNOWN; NULL is unclassified',
     create_time DATETIME DEFAULT CURRENT_TIMESTAMP,
     update_time DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
     INDEX idx_knowledge_id (knowledge_id),
@@ -59,7 +62,7 @@ CREATE TABLE IF NOT EXISTS knowledge_chunk (
 );
 
 -- 混合检索 BM25 路(8/22):ngram 中文全文索引,补向量检索对精确匹配/专有名词的短板
--- 已存在索引时执行会报错,可先 DROP INDEX ft_content ON knowledge_chunk; 再执行
+-- 此 FULLTEXT 步骤不可重复执行；本脚本不用于已有库升级。
 CREATE FULLTEXT INDEX ft_content ON knowledge_chunk(content) WITH PARSER ngram;
 
 -- Token 用量记录(8/24):对话与 Embedding 的消耗及成本估算
@@ -111,6 +114,35 @@ CREATE TABLE IF NOT EXISTS knowledge_outline_chunk (
 
 -- ===== B-116 user.role 二值权限模型(10/02 追加,不改写既有表) =====
 -- 语义:role ∈ {admin,user};与 ADMIN_USERNAMES 白名单叠加做平滑过渡(白名单优先,表内 role 只做增补)。
--- MySQL 8 不支持 ADD COLUMN IF NOT EXISTS;列已存在时会报 1060 Duplicate column name,
--- 属预期报错,忽略即可(本语句幂等重跑安全:重复执行 = 重复报 1060,不影响既有数据)。
-ALTER TABLE `user` ADD COLUMN role VARCHAR(20) NOT NULL DEFAULT 'user' COMMENT 'admin/user' AFTER nickname;
+-- role 已在上方用户表 CREATE 中定义；已有库的角色列升级需单独核对，不在此追加 ALTER。
+
+-- ===== Optional durable chapter self-check records (2026-10-07) =====
+-- Existing installations: apply docs/migrations/20261007-learning-record.sql independently.
+-- Node/chunk IDs remain snapshots without FKs so outline/reindex operations retain learning facts.
+CREATE TABLE IF NOT EXISTS learning_record (
+    id BIGINT AUTO_INCREMENT PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    file_id BIGINT NOT NULL,
+    original_node_id BIGINT NOT NULL COMMENT 'Snapshot only: no FK, survives outline rebuild',
+    chapter_title VARCHAR(500) NOT NULL,
+    question TEXT NOT NULL,
+    reference_answer TEXT NOT NULL,
+    sources_snapshot JSON NOT NULL COMMENT 'Original IDs/index/text/SHA-256; no chunk FK',
+    source_hash CHAR(64) NOT NULL,
+    answer TEXT NULL COMMENT 'Exact first answer, never overwritten',
+    reference_revealed BOOLEAN NOT NULL DEFAULT FALSE,
+    answered_after_reveal BOOLEAN NULL COMMENT 'Server reveal state when answer saved, not a mastery score',
+    prompt_version VARCHAR(64) NOT NULL,
+    generation_model VARCHAR(128) NOT NULL,
+    generated_at DATETIME NOT NULL,
+    answered_at DATETIME NULL,
+    INDEX idx_learning_record_user_time (user_id, generated_at, id),
+    INDEX idx_learning_record_user_file_time (user_id, file_id, generated_at, id),
+    CONSTRAINT fk_learning_record_user FOREIGN KEY (user_id) REFERENCES `user`(id) ON DELETE CASCADE,
+    CONSTRAINT fk_learning_record_file FOREIGN KEY (file_id) REFERENCES knowledge_file(id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Same-question reanswers: apply docs/migrations/20261008-learning-answer-attempt.sql
+-- independently AFTER the learning_record migration on existing installations.
+-- The child-table definition is intentionally kept in that standalone migration;
+-- this first-time bootstrap contains a non-repeatable FULLTEXT step and is not a migration runner.

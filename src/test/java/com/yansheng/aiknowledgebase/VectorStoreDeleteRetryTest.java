@@ -20,6 +20,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -87,7 +88,8 @@ class VectorStoreDeleteRetryTest {
         // 第 1 轮末页只返回 2 条(< pageSize=100),其中 id=12 删除失败(code=-2027)
         when(collection.query(any(QueryDocRequest.class)))
                 .thenReturn(queryOk("11", "12"))
-                .thenReturn(queryOk("12"));
+                .thenReturn(queryOk("12"))
+                .thenReturn(queryOk());
         when(collection.delete(any(DeleteDocRequest.class)))
                 .thenReturn(deleteResp("11:0", "12:-2027"))
                 .thenReturn(deleteResp("12:0"));
@@ -95,7 +97,7 @@ class VectorStoreDeleteRetryTest {
         store.deleteByFileId(FILE_ID);
 
         // 修复前:ids.size()=2 < pageSize 直接早退 → query/delete 各只 1 次,id=12 永久残留
-        verify(collection, times(2)).query(any(QueryDocRequest.class));
+        verify(collection, times(3)).query(any(QueryDocRequest.class));
         verify(collection, times(2)).delete(any(DeleteDocRequest.class));
     }
 
@@ -110,7 +112,7 @@ class VectorStoreDeleteRetryTest {
         Logger logger = (Logger) LoggerFactory.getLogger(VectorStoreServiceImpl.class);
         logger.addAppender(appender);
         try {
-            store.deleteByFileId(FILE_ID);
+            assertThrows(IllegalStateException.class, () -> store.deleteByFileId(FILE_ID));
         } finally {
             logger.detachAppender(appender);
         }

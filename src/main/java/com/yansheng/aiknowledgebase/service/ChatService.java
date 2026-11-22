@@ -54,4 +54,13 @@ public interface ChatService {
                             java.util.function.Consumer<String> onToken,
                             java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool,
                             java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone);
+
+    void streamAsk(Long userId, String question, java.util.function.Consumer<String> onToken,
+                   java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone,
+                   boolean enableWebSearch, com.yansheng.aiknowledgebase.common.chat.ChatRun run);
+
+    void streamAskWithAgent(Long userId, String question, java.util.function.Consumer<String> onToken,
+                            java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool,
+                            java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone,
+                            com.yansheng.aiknowledgebase.common.chat.ChatRun run);
 }

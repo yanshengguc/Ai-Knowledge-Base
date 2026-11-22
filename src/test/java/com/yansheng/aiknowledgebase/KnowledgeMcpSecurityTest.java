@@ -10,6 +10,7 @@ import com.yansheng.aiknowledgebase.mapper.KnowledgeMapper;
 import com.yansheng.aiknowledgebase.mcp.KnowledgeMcpTools;
 import com.yansheng.aiknowledgebase.utils.UserContext;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -24,6 +25,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * A1 安全回归:MCP 工具必须认证 + 按用户隔离,匿名客户端读不到任何业务数据。
  */
+@Tag("e2e")
 @SpringBootTest
 @ActiveProfiles("local")
 class KnowledgeMcpSecurityTest {

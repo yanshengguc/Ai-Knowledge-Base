@@ -19,10 +19,10 @@
     <properties>
         <java.version>17</java.version>
         <mybatis-spring-boot.version>3.0.3</mybatis-spring-boot.version> <!-- 与 Boot 3.x 兼容 -->
-        <!-- 默认测试排除:integration(需外部环境)+ e2e(真实 LLM 烧钱)。
+        <!-- 默认测试排除:integration(需外部环境)+ e2e(真实模型/向量调用)+ maintenance(人工运维)。
              用属性引用(而非硬编码),命令行 -DexcludedGroups= 才能覆盖。
-             test-e2e.sh 传 -DexcludedGroups=integration 只排 integration,e2e 类可跑 -->
-        <excludedGroups>integration,e2e</excludedGroups>
+             maintenance 不能由普通测试脚本隐式执行；密码迁移须明确选择类及人工执行范围。 -->
+        <excludedGroups>integration,e2e,maintenance</excludedGroups>
     </properties>
 
     <dependencies>
@@ -183,7 +183,7 @@
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-surefire-plugin</artifactId>
 				<configuration>
-					<!-- 引用属性(默认 integration,e2e);命令行 -DexcludedGroups= 可覆盖 -->
+					<!-- 引用属性(默认 integration,e2e,maintenance);人工显式参数可覆盖 -->
 					<excludedGroups>${excludedGroups}</excludedGroups>
 				</configuration>
 			</plugin>

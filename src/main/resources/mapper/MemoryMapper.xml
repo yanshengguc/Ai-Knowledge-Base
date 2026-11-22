@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yansheng.aiknowledgebase.mapper.MemoryMapper">
+ <select id="tableCount" resultType="int">SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory'</select>
+ <select id="schemaAvailable" resultType="boolean">
+ SELECT
+ (SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND CASE
+ WHEN COLUMN_NAME='id' THEN DATA_TYPE='char' AND CHARACTER_MAXIMUM_LENGTH=36 AND COLLATION_NAME='ascii_bin' AND IS_NULLABLE='NO'
+ WHEN COLUMN_NAME='user_id' THEN DATA_TYPE='bigint' AND IS_NULLABLE='NO' AND COLUMN_TYPE NOT LIKE '%unsigned%'
+ WHEN COLUMN_NAME='content' THEN DATA_TYPE='text' AND CHARACTER_SET_NAME='utf8mb4' AND IS_NULLABLE='YES'
+ WHEN COLUMN_NAME='content_hash' THEN DATA_TYPE='char' AND CHARACTER_MAXIMUM_LENGTH=64 AND COLLATION_NAME='ascii_bin' AND IS_NULLABLE='NO'
+ WHEN COLUMN_NAME='live_marker' THEN DATA_TYPE='tinyint' AND IS_NULLABLE='YES'
+ WHEN COLUMN_NAME='sync_state' THEN DATA_TYPE='varchar' AND CHARACTER_MAXIMUM_LENGTH=20 AND COLLATION_NAME='ascii_bin' AND IS_NULLABLE='NO'
+ WHEN COLUMN_NAME IN ('created_at','updated_at') THEN DATA_TYPE='datetime' AND DATETIME_PRECISION=6 AND IS_NULLABLE='NO'
+ WHEN COLUMN_NAME IN ('expires_at','deleted_at','claim_until') THEN DATA_TYPE='datetime' AND DATETIME_PRECISION=6 AND IS_NULLABLE='YES'
+ WHEN COLUMN_NAME='claim_token' THEN DATA_TYPE='char' AND CHARACTER_MAXIMUM_LENGTH=36 AND COLLATION_NAME='ascii_bin' AND IS_NULLABLE='YES'
+ WHEN COLUMN_NAME='attempt_count' THEN DATA_TYPE='int' AND IS_NULLABLE='NO'
+ WHEN COLUMN_NAME='deleted_reason' THEN DATA_TYPE='varchar' AND CHARACTER_MAXIMUM_LENGTH &gt;= 32 AND IS_NULLABLE='YES'
+ WHEN COLUMN_NAME='last_error' THEN DATA_TYPE='varchar' AND CHARACTER_MAXIMUM_LENGTH &gt;= 500 AND CHARACTER_SET_NAME='utf8mb4' AND IS_NULLABLE='YES'
+ ELSE FALSE END)=15
+ AND EXISTS(SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND ENGINE='InnoDB')
+ AND (SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND REFERENCED_TABLE_NAME IS NOT NULL)=0
+ AND (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND INDEX_NAME='PRIMARY' AND COLUMN_NAME='id' AND SUB_PART IS NULL)=1
+ AND (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND INDEX_NAME='PRIMARY')=1
+ AND (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND INDEX_NAME='uk_durable_live' AND NON_UNIQUE=0 AND SUB_PART IS NULL AND ((SEQ_IN_INDEX=1 AND COLUMN_NAME='user_id') OR (SEQ_IN_INDEX=2 AND COLUMN_NAME='content_hash') OR (SEQ_IN_INDEX=3 AND COLUMN_NAME='live_marker')))=3
+ AND (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND INDEX_NAME='uk_durable_live')=3
+ AND (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND INDEX_NAME='idx_durable_user_live' AND ((SEQ_IN_INDEX=1 AND COLUMN_NAME='user_id') OR (SEQ_IN_INDEX=2 AND COLUMN_NAME='live_marker') OR (SEQ_IN_INDEX=3 AND COLUMN_NAME='created_at') OR (SEQ_IN_INDEX=4 AND COLUMN_NAME='id')))=4
+ AND (SELECT COUNT(*) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='durable_memory' AND INDEX_NAME='idx_durable_sync' AND ((SEQ_IN_INDEX=1 AND COLUMN_NAME='sync_state') OR (SEQ_IN_INDEX=2 AND COLUMN_NAME='updated_at') OR (SEQ_IN_INDEX=3 AND COLUMN_NAME='id')))=3
+ </select>
+ <select id="userExists" resultType="boolean">SELECT EXISTS(SELECT 1 FROM `user` WHERE id=#{userId})</select>
+ <select id="lockUser" resultType="long">SELECT id FROM `user` WHERE id=#{userId} FOR UPDATE</select>
+ <select id="now" resultType="java.time.LocalDateTime">SELECT CURRENT_TIMESTAMP(6)</select>
+ <select id="lockRecord" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT * FROM durable_memory WHERE id=#{id} FOR UPDATE</select>
+ <select id="selectAny" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT * FROM durable_memory WHERE id=#{id}</select>
+ <sql id="live">live_marker=1 AND content IS NOT NULL AND (expires_at IS NULL OR expires_at &gt; CURRENT_TIMESTAMP(6))</sql>
+ <sql id="ownerExists">EXISTS(SELECT 1 FROM `user` WHERE id=#{userId})</sql>
+ <select id="findLive" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT * FROM durable_memory WHERE user_id=#{userId} AND content_hash=#{hash} AND <include refid="live"/> FOR UPDATE</select>
+ <insert id="insert">
+ INSERT INTO durable_memory(id,user_id,content,content_hash,live_marker,sync_state,created_at,expires_at,attempt_count,updated_at)
+ VALUES(#{row.id},#{row.userId},#{row.content},#{row.contentHash},1,'PENDING',CURRENT_TIMESTAMP(6),IF(#{retentionDays} &gt; 0,TIMESTAMPADD(DAY,#{retentionDays},CURRENT_TIMESTAMP(6)),NULL),0,CURRENT_TIMESTAMP(6))
+ </insert>
+ <sql id="tombstoneSet">live_marker=NULL,content=NULL,last_error=NULL,sync_state='DELETE_PENDING',deleted_at=COALESCE(deleted_at,CURRENT_TIMESTAMP(6)),updated_at=GREATEST(CURRENT_TIMESTAMP(6),TIMESTAMPADD(MICROSECOND,1,updated_at))</sql>
+ <update id="expire">UPDATE durable_memory SET <include refid="tombstoneSet"/>,deleted_reason=COALESCE(deleted_reason,'TTL') WHERE user_id=#{userId} AND live_marker=1 AND expires_at &lt;= CURRENT_TIMESTAMP(6)</update>
+ <select id="countLive" resultType="long">SELECT COUNT(*) FROM durable_memory WHERE user_id=#{userId} AND sync_state IN ('PENDING','READY') AND <include refid="live"/></select>
+ <select id="oldest" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT * FROM durable_memory WHERE user_id=#{userId} AND <include refid="live"/> ORDER BY created_at,id LIMIT #{limit} FOR UPDATE</select>
+ <update id="tombstone">UPDATE durable_memory SET <include refid="tombstoneSet"/>,deleted_reason=COALESCE(deleted_reason,#{reason}) WHERE id=#{id} AND user_id=#{userId} AND live_marker=1</update>
+ <update id="tombstoneUser">UPDATE durable_memory SET <include refid="tombstoneSet"/>,deleted_reason=COALESCE(deleted_reason,'USER_DELETED') WHERE user_id=#{userId}</update>
+ <select id="busyCount" resultType="int">SELECT COUNT(*) FROM durable_memory WHERE user_id=#{userId} AND claim_token IS NOT NULL AND claim_until &gt; CURRENT_TIMESTAMP(6)</select>
+ <update id="claim">
+ UPDATE durable_memory SET claim_token=#{token},claim_until=TIMESTAMPADD(SECOND,#{seconds},CURRENT_TIMESTAMP(6)),attempt_count=attempt_count+1,updated_at=GREATEST(CURRENT_TIMESTAMP(6),TIMESTAMPADD(MICROSECOND,1,updated_at))
+ WHERE id=#{id} AND user_id=#{userId} AND (claim_token IS NULL <if test="explicit">OR claim_until &lt;= CURRENT_TIMESTAMP(6)</if>)
+ AND ((sync_state='PENDING' AND <include refid="live"/> AND <include refid="ownerExists"/>) OR (live_marker IS NULL AND sync_state IN ('DELETE_PENDING','DELETED')))
+ </update>
+ <sql id="ownedLease">id=#{id} AND user_id=#{userId} AND claim_token=#{token} AND claim_until &gt; CURRENT_TIMESTAMP(6)</sql>
+ <update id="finishIndex">UPDATE durable_memory SET sync_state='READY',claim_token=NULL,claim_until=NULL,last_error=NULL,updated_at=GREATEST(CURRENT_TIMESTAMP(6),TIMESTAMPADD(MICROSECOND,1,updated_at)) WHERE <include refid="ownedLease"/> AND sync_state='PENDING' AND <include refid="live"/> AND <include refid="ownerExists"/></update>
+ <update id="finishDelete">UPDATE durable_memory SET sync_state='DELETED',claim_token=NULL,claim_until=NULL,last_error=NULL,updated_at=GREATEST(CURRENT_TIMESTAMP(6),TIMESTAMPADD(MICROSECOND,1,updated_at)) WHERE <include refid="ownedLease"/> AND live_marker IS NULL AND sync_state IN ('DELETE_PENDING','DELETED') AND updated_at=#{claimedUpdatedAt}</update>
+ <update id="release">UPDATE durable_memory SET sync_state=IF(live_marker IS NULL,'DELETE_PENDING','PENDING'),claim_token=NULL,claim_until=NULL,last_error=#{error},updated_at=GREATEST(CURRENT_TIMESTAMP(6),TIMESTAMPADD(MICROSECOND,1,updated_at)) WHERE id=#{id} AND user_id=#{userId} AND claim_token=#{token}</update>
+ <update id="flagTombstone">UPDATE durable_memory SET sync_state='DELETE_PENDING',last_error='迟到索引结果未确认，待删除补偿',updated_at=GREATEST(CURRENT_TIMESTAMP(6),TIMESTAMPADD(MICROSECOND,1,updated_at)) WHERE id=#{id} AND user_id=#{userId} AND live_marker IS NULL</update>
+ <update id="semanticDuplicate">UPDATE durable_memory SET <include refid="tombstoneSet"/>,deleted_reason='SEMANTIC_DUPLICATE',claim_token=NULL,claim_until=NULL WHERE <include refid="ownedLease"/> AND <include refid="live"/> AND <include refid="ownerExists"/></update>
+ <select id="visibleReady" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT * FROM durable_memory WHERE user_id=#{userId} AND sync_state='READY' AND <include refid="live"/> AND <include refid="ownerExists"/> AND id IN <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach></select>
+ <sql id="pageWhere">user_id=#{userId} AND <include refid="ownerExists"/><if test="!includeDeleted"> AND <include refid="live"/></if></sql>
+ <select id="page" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT id,user_id,CASE WHEN <include refid="live"/> THEN content ELSE NULL END AS content,content_hash,live_marker,sync_state,created_at,expires_at,deleted_at,deleted_reason,claim_token,claim_until,attempt_count,last_error,updated_at FROM durable_memory WHERE <include refid="pageWhere"/> ORDER BY created_at,id LIMIT #{limit} OFFSET #{offset}</select>
+ <select id="countPage" resultType="long">SELECT COUNT(*) FROM durable_memory WHERE <include refid="pageWhere"/></select>
+ <select id="candidates" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">
+ SELECT * FROM durable_memory WHERE
+ <choose><when test="tombstonesOnly">live_marker IS NULL AND sync_state IN ('DELETE_PENDING','DELETED')</when><otherwise>sync_state IN ('PENDING','DELETE_PENDING','DELETED')</otherwise></choose>
+ <if test="userId != null">AND user_id=#{userId}</if>
+ ORDER BY <if test="!tombstonesOnly">CASE WHEN sync_state='DELETED' THEN 1 ELSE 0 END,</if>updated_at,id LIMIT #{limit}
+ </select>
+</mapper>

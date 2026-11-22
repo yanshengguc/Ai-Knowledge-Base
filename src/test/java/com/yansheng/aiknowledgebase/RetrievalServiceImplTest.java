@@ -12,6 +12,7 @@ import com.yansheng.aiknowledgebase.service.VectorSearchService;
 import com.yansheng.aiknowledgebase.service.impl.RetrievalServiceImpl;
 import com.yansheng.aiknowledgebase.utils.UserContext;
 import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.ValueOperations;
@@ -19,7 +20,6 @@ import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.Arrays;
 import java.util.List;
-import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
@@ -131,24 +131,29 @@ class RetrievalServiceImplTest {
     @Test
     void shouldHitCacheWithoutCallingVectorSearch() {
         // 缓存命中:直接返回缓存结果,不再走 embedding/检索/重排
-        List<SearchResult> cached = List.of(new SearchResult(9L, 9L, "缓存内容", 0.01));
+        List<SearchResult> cached = List.of(new SearchResult(9L, 19L, "缓存内容", 0.01),
+                new SearchResult(9L, 29L, "同一文件的第二段", 0.02));
+        cached.get(0).setFileName("old cached name");
+        UserEntity user = new UserEntity(); user.setId(9L); UserContext.set(user);
+        FileEntity owned = new FileEntity(); owned.setId(9L); owned.setUserId(9L);
+        when(fileMapper.selectById(9L)).thenReturn(owned); // The current name may legitimately be null.
         when(valueOperations.get(anyString())).thenReturn(cached);
+        when(valueOperations.get("retrieval:generation:9")).thenReturn("test-generation");
 
         List<SearchResult> result = retrievalService.retrieveTopK("测试查询");
 
         verify(vectorSearchService, never()).search(anyString(), anyInt());
-        assertEquals(1, result.size());
-        assertEquals(9L, result.get(0).getChunkId());
+        verify(vectorSearchService, never()).searchForUser(anyString(), anyInt(), anyLong());
+        verifyNoInteractions(rerankService);
+        verify(chunkMapper, never()).selectByFullText(anyLong(), anyString(), anyInt());
+        verify(fileMapper, times(1)).selectById(9L);
+        assertEquals(List.of(19L, 29L), result.stream().map(SearchResult::getChunkId).toList());
+        assertEquals(List.of(0.01, 0.02), result.stream().map(SearchResult::getScore).toList());
+        assertNull(result.get(0).getFileName());
     }
 
-    @Test
-    void shouldInvalidateUserCache() {
-        when(redisTemplate.keys("retrieval:100:*")).thenReturn(Set.of("retrieval:100:abc"));
-
-        retrievalService.invalidate(100L);
-
-        verify(redisTemplate).delete(anyCollection());
-    }
+    @AfterEach
+    void clearUser() { UserContext.remove(); }
 
     @Test
     void shouldScopeSearchByUserWhenLoggedIn() {

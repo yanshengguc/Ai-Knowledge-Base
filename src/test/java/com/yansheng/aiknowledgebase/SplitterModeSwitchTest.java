@@ -3,6 +3,7 @@ package com.yansheng.aiknowledgebase;
 import com.yansheng.aiknowledgebase.service.splitter.DocumentSplitter;
 import com.yansheng.aiknowledgebase.service.splitter.SimpleTextSplitter;
 import com.yansheng.aiknowledgebase.service.splitter.StructureAwareSplitter;
+import org.junit.jupiter.api.Tag;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -11,6 +12,7 @@ import org.springframework.test.context.ActiveProfiles;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /** 验证 splitter.mode 配置切换真实生效(对比实验的前提) */
+@Tag("integration")
 @SpringBootTest
 @ActiveProfiles("local")
 class SplitterModeSwitchTest {

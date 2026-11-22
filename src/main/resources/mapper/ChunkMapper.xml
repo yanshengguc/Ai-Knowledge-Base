@@ -92,7 +92,8 @@
         FROM knowledge_chunk c
         JOIN knowledge_file f ON c.file_id = f.id
         JOIN knowledge k ON f.knowledge_id = k.id
-        WHERE k.user_id = #{userId}
+        JOIN `user` u ON u.id = k.user_id
+        WHERE k.user_id = #{userId} AND f.user_id = #{userId}
           AND c.id IN
         <foreach collection="ids" item="id" open="(" separator="," close=")">
             #{id}

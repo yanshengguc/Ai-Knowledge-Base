@@ -13,6 +13,7 @@ import com.yansheng.aiknowledgebase.mapper.KnowledgeMapper;
 import com.yansheng.aiknowledgebase.mapper.OutlineMapper;
 import com.yansheng.aiknowledgebase.service.OutlineIndexService;
 import com.yansheng.aiknowledgebase.service.OssService;
+import com.yansheng.aiknowledgebase.service.RetrievalService;
 import com.yansheng.aiknowledgebase.service.splitter.MarkdownOutlineParser;
 import com.yansheng.aiknowledgebase.utils.UserContext;
 import com.yansheng.aiknowledgebase.vo.OutlineNodeDetailVO;
@@ -21,6 +22,9 @@ import com.yansheng.aiknowledgebase.vo.OutlineSourceChunkVO;
 import com.yansheng.aiknowledgebase.vo.OutlineTreeVO;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
 import java.util.ArrayDeque;
@@ -29,6 +33,9 @@ import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.HashSet;
+import java.util.Objects;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -55,27 +62,37 @@ public class OutlineIndexServiceImpl implements OutlineIndexService {
     private final FileMapper fileMapper;
     private final KnowledgeMapper knowledgeMapper;
     private final OssService ossService;
+    private final TransactionTemplate writeTransaction;
     private final MarkdownOutlineParser outlineParser = new MarkdownOutlineParser();
+    private RetrievalService retrievalService;
+
+    @Autowired
+    public void setRetrievalService(RetrievalService retrievalService) {
+        this.retrievalService = retrievalService;
+    }
 
     public OutlineIndexServiceImpl(OutlineMapper outlineMapper,
                                    ChunkMapper chunkMapper,
                                    FileMapper fileMapper,
                                    KnowledgeMapper knowledgeMapper,
-                                   OssService ossService) {
+                                   OssService ossService,
+                                   PlatformTransactionManager transactionManager) {
         this.outlineMapper = outlineMapper;
         this.chunkMapper = chunkMapper;
         this.fileMapper = fileMapper;
         this.knowledgeMapper = knowledgeMapper;
         this.ossService = ossService;
+        this.writeTransaction = new TransactionTemplate(transactionManager);
     }
 
     @Override
     public int indexFile(Long fileId, String markdown) {
-        // 幂等:先清旧导航层(外键级联清关联),再按当前原文重建
-        outlineMapper.deleteNodesByFileId(fileId);
-
+        // Parse before any write. The transaction below also covers rebuild's same-bean call.
         List<MarkdownOutlineParser.MarkdownOutlineNode> parsed = outlineParser.parse(markdown);
         if (parsed.isEmpty()) {
+            writeTransaction.executeWithoutResult(status -> {
+                if (outlineMapper.deleteNodesByFileId(fileId) > 0) invalidateFileOwner(fileId);
+            });
             log.info("Outline 导航层:原文无标题,fileId={}", fileId);
             return 0;
         }
@@ -104,6 +121,23 @@ public class OutlineIndexServiceImpl implements OutlineIndexService {
             stack.push(i);
         }
 
+        return writeTransaction.execute(status -> replaceNavigation(fileId, markdown, nodes, parentIndexes));
+    }
+
+    private int replaceNavigation(Long fileId, String markdown, List<OutlineNodeEntity> nodes,
+                                  List<Integer> parentIndexes) {
+        List<ChunkEntity> chunks = chunkMapper.selectByFileId(fileId);
+        List<OutlineNodeEntity> existing = outlineMapper.selectNodesByFileId(fileId);
+        if (sameHierarchy(nodes, parentIndexes, existing)) {
+            List<OutlineChunkRefEntity> expectedRefs = buildRefs(fileId, existing, markdown, chunks);
+            List<OutlineChunkRefEntity> currentRefs = outlineMapper.selectRefsByFileId(fileId);
+            if (expectedRefs.size() == currentRefs.size() && refKeys(expectedRefs).equals(refKeys(currentRefs))) {
+                log.info("Outline 导航层未变化,保留节点与关联,fileId={},nodeCount={}", fileId, existing.size());
+                return existing.size();
+            }
+        }
+        // Delete/insert/parent/ref writes commit together; learning snapshots and chunks are untouched.
+        outlineMapper.deleteNodesByFileId(fileId);
         // 先序插入:父节点必先于子节点,插入后 id 才可用,再回填 parent_id
         outlineMapper.insertNodes(nodes);
         List<OutlineNodeEntity> children = new ArrayList<>();
@@ -119,25 +153,66 @@ public class OutlineIndexServiceImpl implements OutlineIndexService {
         }
 
         List<OutlineChunkRefEntity> refs =
-                buildRefs(fileId, nodes, markdown, chunkMapper.selectByFileId(fileId));
+                buildRefs(fileId, nodes, markdown, chunks);
         if (!refs.isEmpty()) {
             outlineMapper.insertRefs(refs);
         }
 
         log.info("Outline 导航层生成完成,fileId={},nodeCount={},refCount={}", fileId, nodes.size(), refs.size());
+        invalidateFileOwner(fileId);
         return nodes.size();
     }
+
+    private void invalidateFileOwner(Long fileId) {
+        if (retrievalService == null) return;
+        FileEntity file = fileMapper.selectById(fileId);
+        if (file != null) retrievalService.invalidate(file.getUserId());
+    }
+
+    private boolean sameHierarchy(List<OutlineNodeEntity> expected, List<Integer> parentIndexes,
+                                  List<OutlineNodeEntity> existing) {
+        if (expected.size() != existing.size()) return false;
+        for (int i = 0; i < expected.size(); i++) {
+            OutlineNodeEntity next = expected.get(i);
+            OutlineNodeEntity old = existing.get(i);
+            Integer parentIndex = parentIndexes.get(i);
+            Long parentId = parentIndex == null ? null : existing.get(parentIndex).getId();
+            if (old.getId() == null || !Objects.equals(next.getFileId(), old.getFileId())
+                    || !Objects.equals(next.getNodeIndex(), old.getNodeIndex())
+                    || !Objects.equals(next.getLevel(), old.getLevel())
+                    || !Objects.equals(next.getTitle(), old.getTitle())
+                    || !Objects.equals(next.getHeadingPath(), old.getHeadingPath())
+                    || !Objects.equals(next.getSourceStartOffset(), old.getSourceStartOffset())
+                    || !Objects.equals(next.getSourceEndOffset(), old.getSourceEndOffset())
+                    || !Objects.equals(parentId, old.getParentId())) return false;
+        }
+        return true;
+    }
+
+    private Set<RefKey> refKeys(List<OutlineChunkRefEntity> refs) {
+        Set<RefKey> keys = new HashSet<>();
+        for (OutlineChunkRefEntity ref : refs) keys.add(new RefKey(ref.getNodeId(), ref.getChunkId(), ref.getChunkIndex()));
+        return keys;
+    }
+
+    private record RefKey(Long nodeId, Long chunkId, Integer chunkIndex) {}
 
     @Override
     public int rebuild(Long fileId) {
         FileEntity file = requireFile(fileId);
         verifyOwnership(file.getKnowledgeId());
+        if (file.getFileUrl() == null || file.getFileUrl().isBlank()) {
+            throw new BusinessException("未保存可读取的原文，无法安全重建；请用原稿另存并上传 Markdown 文件");
+        }
         if (!isMarkdown(file.getFileName())) {
             throw new BusinessException("仅 md 文件支持生成标题导航层");
         }
         String text = ossService.getContent(file.getFileUrl());
         if (text == null || text.isBlank()) {
             throw new BusinessException("原文不可用,无法生成标题导航层");
+        }
+        if (outlineParser.parse(text).isEmpty()) {
+            throw new BusinessException("原文没有 Markdown 标题，未修改现有大纲；请用带标题的原稿另存上传");
         }
         return indexFile(fileId, text);
     }

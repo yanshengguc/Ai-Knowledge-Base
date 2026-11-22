@@ -79,6 +79,13 @@ public class FunctionCallingServiceImpl implements FunctionCallingService {
 
     @Override
     public String execute(Long userId, String prompt, Consumer<ToolTraceEvent> onTool) {
+        return execute(userId, prompt, onTool, new com.yansheng.aiknowledgebase.common.chat.ChatRun());
+    }
+
+    @Override
+    public String execute(Long userId, String prompt, Consumer<ToolTraceEvent> onTool,
+                          com.yansheng.aiknowledgebase.common.chat.ChatRun run) {
+        run.checkActive();
 
         if (!StringUtils.hasText(prompt)) {
             throw new IllegalArgumentException("Prompt不能为空");
@@ -105,28 +112,32 @@ public class FunctionCallingServiceImpl implements FunctionCallingService {
         int step = 0;
         String finalAnswer = null;
         while (step < maxSteps) {
-
+            run.checkActive();
             ChatResponse response = openAiChatModel.call(new Prompt(messages, options));
             recordUsage(userId, response);
+            run.checkActive();
             AssistantMessage assistantMsg = response.getResult().getOutput();
             messages.add(assistantMsg);
 
             // 模型要调工具 → 逐个执行,结果回填对话,进入下一轮
             if (assistantMsg.hasToolCalls()) {
                 log.info("Agent Loop 第 {} 轮:模型调用 {} 个工具", step + 1, assistantMsg.getToolCalls().size());
+                int traceStep = step + 1;
                 for (AssistantMessage.ToolCall toolCall : assistantMsg.getToolCalls()) {
+                    run.checkActive();
                     String result = executeTool(toolCall, toolCallbacks);
+                    run.checkActive();
                     messages.add(ToolResponseMessage.builder()
                             .responses(List.of(new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(), result)))
                             .build());
                     // 工具轨迹回调:执行完再推,事件里带结果摘要(失败也有摘要,前端时间线如实展示)
                     // summary 由 ToolTraceSummarizer 按 toolName 翻译成人话,解析失败降级截断原文;
                     // 回传给模型的 ToolResponse 仍是原始 result,摘要只影响前端展示
-                    onTool.accept(new ToolTraceEvent(
-                            step + 1,
+                    run.commit(() -> onTool.accept(new ToolTraceEvent(
+                            traceStep,
                             toolCall.name(),
                             truncate(toolCall.arguments()),
-                            ToolTraceSummarizer.summarize(toolCall.name(), result)));
+                            ToolTraceSummarizer.summarize(toolCall.name(), result))));
                 }
                 step++;
                 continue;

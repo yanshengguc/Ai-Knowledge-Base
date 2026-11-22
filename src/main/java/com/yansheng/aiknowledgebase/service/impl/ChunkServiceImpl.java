@@ -59,6 +59,10 @@ public class ChunkServiceImpl implements ChunkService {
             chunkList.add(entity);
         }
 
+        if (chunkList.isEmpty()) {
+            throw new BusinessException("切片内容不能为空");
+        }
+
         chunkMapper.insertBatch(chunkList);
         // insertBatch 执行完，chunkList 里每个元素的 id 已经被 MyBatis 回填
         // 这里直接返回同一个 List 引用，调用方能拿到带 id 的实体

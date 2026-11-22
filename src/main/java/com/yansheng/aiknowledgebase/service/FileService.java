@@ -11,6 +11,7 @@ import java.util.List;
 
 public interface FileService
 {
+    FileVO retryIndex(Long id);
     FileEntity uploadFile(MultipartFile file, Long knowledgeId);
      FileVO getFileById(Long id);
 

@@ -1,6 +1,7 @@
-﻿# 一键全量回归: 所有测试(单元 + e2e, 仅排除 integration)
+﻿# 一键全量回归: 单元 + e2e(真实付费服务), 排除 integration,maintenance
 # 用法:  powershell -File scripts\regression.ps1            (全量, 约 6-8 分钟)
-#        powershell -File scripts\regression.ps1 -Fast      (仅单元层, 约 1 分钟)
+#        powershell -File scripts\regression.ps1 -Fast      (排除外部服务分类)
+# 严格离线白名单入口: python scripts/test-offline.py (依赖需已缓存在本机)
 # 判读:  末尾打印 PASS/FAIL 大字 + 汇总行; 退出码 0=全过, 1=有失败(可直接接 CI)
 param([switch]$Fast)
 
@@ -10,11 +11,11 @@ Write-Host "== 全量回归开始 $(Get-Date -Format 'HH:mm:ss') | 日志: $log 
 
 $args_ = @("test")
 if ($Fast) {
-    # Fast: 排除 integration,e2e(不调 LLM/向量库, 秒级反馈)
-    $args_ += "-DexcludedGroups=integration,e2e"
+    # Fast: 排除 integration,e2e,maintenance；新增未分类测试仍须人工审查
+    $args_ += "-DexcludedGroups=integration,e2e,maintenance"
 } else {
-    # 全量: 仅排除 integration(e2e 照跑, 含真实 LLM/Redis/MySQL/DashVector)
-    $args_ += "-DexcludedGroups=integration"
+    # 全量: 排除 integration,maintenance；e2e 含真实 LLM/Redis/MySQL/DashVector
+    $args_ += "-DexcludedGroups=integration,maintenance"
 }
 
 & mvn @args_ *> $log

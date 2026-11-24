@@ -51,12 +51,12 @@ export interface OutlineNodeDetailVO {
   sourceChunks: OutlineSourceChunkVO[]
 }
 
-export function getOutlineTree(fileId: number) {
-  return request.get<unknown, Result<OutlineTreeVO>>(`/outline/file/${fileId}`)
+export function getOutlineTree(fileId: number, signal?: AbortSignal) {
+  return request.get<unknown, Result<OutlineTreeVO>>(`/outline/file/${fileId}`, { signal })
 }
 
-export function getOutlineNodeDetail(nodeId: number) {
-  return request.get<unknown, Result<OutlineNodeDetailVO>>(`/outline/node/${nodeId}`)
+export function getOutlineNodeDetail(nodeId: number, signal?: AbortSignal) {
+  return request.get<unknown, Result<OutlineNodeDetailVO>>(`/outline/node/${nodeId}`, { signal })
 }
 
 /** 存量补偿:用 OSS 原文重建导航层,返回节点数 */

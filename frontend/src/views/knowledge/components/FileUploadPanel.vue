@@ -56,7 +56,10 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import axios from 'axios'
 import { useUserStore } from '@/stores/user'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
+import type { AuthContext } from '@/utils/auth'
 import { Close, UploadFilled } from '@element-plus/icons-vue'
 import { getFileById, uploadFile } from '@/api/modules/knowledge'
 import type { FileVO } from '@/types/api'
@@ -72,6 +75,7 @@ interface UploadRun {
   generation: number
   knowledgeId: number
   token: string
+  auth: AuthContext
   fileId?: number
   polling: boolean
 }
@@ -86,6 +90,7 @@ const uploadedFile = ref<FileVO | null>(null)
 const pollingError = ref(false)
 const pollingTimedOut = ref(false)
 let pollTimer: number | undefined
+let pollController: AbortController | null = null
 let pollingFailures = 0
 let pollingDeadline = 0
 
@@ -119,9 +124,15 @@ function resetIf(fileId: number) {
 }
 defineExpose({ resetIf })
 
+function abortPoll() {
+  pollController?.abort()
+  pollController = null
+}
+
 function isCurrent(run: UploadRun) {
   return alive && activeRun === run && run.generation === generation
     && run.knowledgeId === props.knowledgeId && run.token === userStore.token
+    && isAuthContextCurrent(run.auth)
 }
 
 function invalidateRun() {
@@ -137,7 +148,8 @@ function invalidateRun() {
 }
 
 watch(() => [props.knowledgeId, userStore.token], invalidateRun, { flush: 'sync' })
-onBeforeUnmount(() => { alive = false; invalidateRun() })
+const unsubscribeAuth = onAuthChange(invalidateRun)
+onBeforeUnmount(() => { alive = false; unsubscribeAuth(); invalidateRun() })
 
 function startPolling(run: UploadRun) {
   if (!isCurrent(run) || run.fileId == null || run.polling) return
@@ -168,8 +180,11 @@ async function pollOnce(run: UploadRun) {
   }
 
   run.polling = true
+  abortPoll()
+  const controller = new AbortController()
+  pollController = controller
   try {
-    const res = await getFileById(fileId)
+    const res = await getFileById(fileId, controller.signal)
     if (!isCurrent(run)) return
     uploadedFile.value = res.data
     pollingFailures = 0
@@ -181,8 +196,8 @@ async function pollOnce(run: UploadRun) {
       emit('file-processed')
       return
     }
-  } catch {
-    if (!isCurrent(run)) return
+  } catch (error) {
+    if (axios.isCancel(error) || controller.signal.aborted || !isCurrent(run)) return
     pollingFailures += 1
     if (pollingFailures >= MAX_POLL_FAILURES) {
       pollingError.value = true
@@ -190,6 +205,7 @@ async function pollOnce(run: UploadRun) {
     }
     // 网络抖动时退避重试,避免固定间隔持续打满接口;成功后恢复正常间隔
   } finally {
+    if (pollController === controller) pollController = null
     if (isCurrent(run)) run.polling = false
   }
   schedulePoll(run, POLL_INTERVAL_MS * 2 ** Math.max(0, pollingFailures - 1))
@@ -202,6 +218,7 @@ function retryPolling() {
 }
 
 function stopPolling() {
+  abortPoll()
   if (pollTimer !== undefined) {
     window.clearTimeout(pollTimer)
     pollTimer = undefined
@@ -229,9 +246,10 @@ function onFileChange(file: any) {
 }
 
 async function onUpload() {
-  if (!alive || uploading.value || !selectedFile.value || uploadedFile.value?.status === 'PROCESSING') return
+  const auth = getAuthContext()
+  if (!alive || !userStore.token || !auth.token || uploading.value || !selectedFile.value || uploadedFile.value?.status === 'PROCESSING') return
   const file = selectedFile.value
-  const run: UploadRun = { generation: ++generation, knowledgeId: props.knowledgeId, token: userStore.token, polling: false }
+  const run: UploadRun = { generation: ++generation, knowledgeId: props.knowledgeId, token: userStore.token, auth, polling: false }
   stopPolling()
   activeRun = run
   uploading.value = true

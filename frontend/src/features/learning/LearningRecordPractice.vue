@@ -106,7 +106,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
-import { getToken, onAuthChange } from '@/utils/auth'
+import { getAuthContext, getToken, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 import {
   createLearningRecord, deleteLearningRecord, getLearningRecord, getLearningRecordsStatus,
   listLearningRecords, revealLearningRecordReference, saveLearningRecordAnswer,
@@ -148,6 +148,13 @@ let listSeq = 0
 let copySeq = 0
 let disposed = false
 let sessionToken: string | null = null
+const openConfirms = new Set<symbol>()
+function closeOwnedConfirm() {
+  if (openConfirms.size > 0) {
+    openConfirms.clear()
+    if (typeof ElMessageBox !== 'undefined') ElMessageBox.close?.()
+  }
+}
 
 type ReadChannel = 'status' | 'list' | 'detail'
 const reads = new Map<ReadChannel, AbortController>()
@@ -216,9 +223,11 @@ function adopt(record: LearningRecord) {
 function current(seq: number, token: string | null) {
   if (disposed || seq !== requestSeq) return false
   if (token !== getToken()) {
+    closeOwnedConfirm()
     requestSeq += 1
     listSeq += 1
     cancelReads()
+    historyOpen.value = false
     listLoading.value = false
     selected.value = null
     draft.value = ''
@@ -285,8 +294,10 @@ watch(() => [selected.value?.id, userStore.token], () => {
 }, { flush: 'sync' })
 
 async function initialize() {
+  closeOwnedConfirm()
   persistDraft()
   cancelReads()
+  historyOpen.value = false
   historyFilter.value = 'all'
   const seq = ++requestSeq
   listSeq += 1
@@ -411,10 +422,19 @@ async function revealReference() {
 
 async function removeRecord() {
   const record = selected.value
-  if (!record || busy.value) return
-  try { await ElMessageBox.confirm(t('learning.recordsDeleteConfirm'), t('learning.recordsDelete'), { type: 'warning' }) }
-  catch { return }
-  if (disposed || selected.value?.id !== record.id) return
+  if (!record || busy.value || openConfirms.size > 0) return
+  const confirmSeq = requestSeq
+  const confirmAuth = getAuthContext()
+  const confirmToken = Symbol('learning-record-delete-confirm')
+  openConfirms.add(confirmToken)
+  try {
+    await ElMessageBox.confirm(t('learning.recordsDeleteConfirm'), t('learning.recordsDelete'), { type: 'warning' })
+  } catch {
+    return
+  } finally {
+    openConfirms.delete(confirmToken)
+  }
+  if (disposed || confirmSeq !== requestSeq || !isAuthContextCurrent(confirmAuth) || selected.value?.id !== record.id) return
   const action = startAction()
   if (!action) return
   try {
@@ -445,6 +465,7 @@ const unsubscribeAuth = onAuthChange(() => { void initialize() })
 watch(() => [props.nodeId, props.fileId], () => { void initialize() }, { immediate: true })
 onMounted(() => window.addEventListener('storage', onAuthStorage))
 onBeforeUnmount(() => {
+  closeOwnedConfirm()
   copySeq += 1
   copying.value = false
   copyMessage.value = ''

@@ -1,5 +1,21 @@
 # Sprint 10 · 目标：B-110 知识跳转 MVP（选中文本 → 复用 RAG 检索定位 → 原文高亮）
 
+## 2026-11-24 后端 Token 用量向量月费用与服务边界护栏
+
+补齐 `TokenUsageMapper.xml`（`selectEmbeddingSummary` 增加 `todayCost` 与 `monthCost`）并加固 `TokenUsageServiceImpl`（上游负 token 钳制、大数饱和防 `int` 溢出、`recordChat(null)` 跳过、`summary(null)` 未登录拦截及空 `trend` 归一化）。新增 `TokenUsageServiceAndMapperTest` 并纳入离线白名单（70 类 / 630 项 0 失败）。[验收](plans/20261124-token-usage-summary-guards.md)
+
+## 2026-11-24 学习记录删除确认框生命周期与历史抽屉复位
+
+`LearningRecordPractice.vue` 补齐 `openConfirms` 归属收起（卸载/切章/切文件/跨标签换号仅关闭自身未结清删除确认框）、防重复确认锁、`confirmSeq` + `isAuthContextCurrent` 过期确认拦截，以及 `initialize()` / `current()` 复位 `historyOpen = false` 消除假性空态。新增 `test-learning-records-lifecycle.mjs`（原像 2/12 → 12/12）并扩展 `verify-learning-records.cjs`，主控 8 项静态产物回归一次全通过。[验收](plans/20261122-learning-records-lifecycle.md)
+
+## 2026-11-22 文件上传面板轮询取消、空 Token 拦截与跨标签认证边界
+
+为 `api/modules/knowledge.ts`（`getFileById`）与 `FileUploadPanel.vue` 补齐轮询 `AbortController` 取消、`isCancel` 静默防误计失败、非空 token 上传守卫，以及 `onAuthChange` + `isAuthContextCurrent` 对跨标签 `localStorage.clear()` 后恢复同 token 的失效隔离（保留写接口 `uploadFile` 非中止契约）。`test-file-lifecycle.mjs` 原像失败 13 项，修后 87/87 通过，主控 11 项静态产物与 4 组双端浏览器回归一次全通过。[验收](plans/20261122-file-upload-panel-lifecycle.md)
+
+## 2026-11-22 文档大纲面板读取取消、重建确认框归属与跨标签认证边界
+
+为 `api/outline.ts`（`getOutlineTree` / `getOutlineNodeDetail`）与 `OutlinePanel.vue` 补齐 `AbortController` 取消与 `isCancel` 静默、仅收起本面板未结清重建确认框的 `openConfirms` 守卫，以及 `onAuthChange` + `isAuthContextCurrent` 对 `localStorage.clear()` 后恢复同 token 的失效隔离。`test-file-lifecycle.mjs` 原像失败 24 项，修后 74/74 通过，主控 8 项静态产物与双端浏览器回归一次全通过。[验收](plans/20261122-outline-panel-lifecycle.md)
+
 ## 2026-11-22 后端服务层校验与空批次护栏
 
 修复 `KnowledgeServiceImpl.updateKnowledge` 剥离 HTML 后空标题落库与空上下文、`UserServiceImpl.login/register` 空 DTO/空密码触发 500 并绕过锁定计数、`ChunkServiceImpl.saveChunks` 全空白切片触发空批量 SQL 三处后端缺陷。新增 `UserServiceLoginValidationTest` 与 `ChunkServiceSaveTest` 并扩展 `KnowledgeAddValidationTest`，离线白名单扩至 69 类 / 619 项全绿。[验收](plans/20261122-backend-validation-guards.md)

@@ -69,8 +69,8 @@ export function clearChat() {
   return request.post<unknown, Result>('/chat/clear')
 }
 
-export function getFileById(id: number) {
-  return request.get<unknown, Result<FileVO>>(`/file/${id}`)
+export function getFileById(id: number, signal?: AbortSignal) {
+  return request.get<unknown, Result<FileVO>>(`/file/${id}`, { signal })
 }
 
 /** B-112 在线预览:md 文本类返回 content;pdf/docx content=null */

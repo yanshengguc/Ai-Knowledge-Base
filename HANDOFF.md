@@ -1,5 +1,25 @@
 # AI-Knowledge-Base 项目交接文档
 
+## 后端 Token 用量向量月费用统计与服务层边界护栏（2026-11-24）
+
+修复后端 Token 用量统计与记账 4 处真实缺陷：在 `TokenUsageMapper.xml` 的 `selectEmbeddingSummary` 补齐 `todayCost` 与 `monthCost` 聚合字段（与 `selectChatSummaryByUserId` 及前端 `TokenUsageStrip.vue` 对齐，消除向量化本月费用恒显示 `¥0.0000` 及漏计入本月总费用问题，同时保留共享/异步向量化场景下的全局 `embedding` 归属设计）；在 `TokenUsageServiceImpl.insert` 补齐上游负 token 拦截（单侧为负时钳制至 `0` 避免负成本与脏总数写入，保持 `TokenCostProperties` 契约不动）与 `Integer.MAX_VALUE` 饱和转换防负值溢出；在 `recordChat` 跳过 `userId == null` 避免写入无归属对话行；在 `summary` 补齐 `userId == null` 未登录拦截与 `trend == null` 默认空列表。新增离线单测 `TokenUsageServiceAndMapperTest`（11 项，含 MyBatis `XMLMapperBuilder` 离线 XML 校验）并纳入 `scripts/test-offline.py` 白名单（69 → 70 类），TDD 原像失败 6 项，修后聚焦 5 类 92/92、全量离线 70 类 / 630 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261124-token-usage-summary-guards.md)
+
+
+## 学习记录删除确认框生命周期、防重守卫与历史抽屉复位（2026-11-24）
+
+修复 `LearningRecordPractice.vue` 两处交互与会话生命周期缺陷：为 `removeRecord()` 增加 `openConfirms` 归属集合与 `closeOwnedConfirm()`，在切章/切文件（`initialize()`）、`current()` token 失效及卸载（`onBeforeUnmount`）时仅关闭本组件未结清删除确认框而不误伤无关弹窗；阻止等待确认期间重复点击叠开多个确认框；并在确认返回后补验 `confirmSeq === requestSeq && isAuthContextCurrent(confirmAuth)` 阻断切章或跨标签 `localStorage.clear()` + 同 token 恢复后误删同 ID 记录；同时在 `initialize()` 与 token 失效路径同步复位 `historyOpen.value = false`，消除切章后假性展示“本文件还没有学习记录”。新增第 19 套真实 SFC 单测 `frontend/scripts/test-learning-records-lifecycle.mjs`（TDD 原像 2/12 → 修后 12/12）并扩展 `scripts/verify-learning-records.cjs`，独立复核及主控 8 项静态产物回归全部通过。[方案与验收](docs/plans/20261122-learning-records-lifecycle.md)
+
+
+## 文件上传面板轮询取消、空 Token 拦截与跨标签认证边界（2026-11-22）
+
+修复 `FileUploadPanel.vue` 与 `api/modules/knowledge.ts` 四处异步与会话生命周期缺陷：为 `knowledge.ts` 中最后一个缺口读接口 `getFileById(id, signal?)` 补齐可选 `AbortSignal` 并在离页卸载、切换条目、换号、删除复位（`resetIf`）及重新选文件时主动中止在途轮询 `GET /api/file/:id`（保持写接口 `uploadFile` 不中途强行中止）；在 `pollOnce` 异常分支识别 `axios.isCancel`/`controller.signal.aborted` 避免把主动取消误计为轮询失败；在 `onUpload` 增加非空 token 校验拦截登出后匿名上传 POST；补齐 `onAuthChange` 与 `getAuthContext`/`isAuthContextCurrent` 校验并在卸载时反注册，消除跨标签 `localStorage.clear()` 后恢复同 token 时旧上传进度/轮询继续触发与串号风险。TDD 原像 `test-file-lifecycle.mjs` 失败 13 项，修后 87/87 全绿；双端浏览器脚本 `scripts/verify-file-lifecycle.cjs`、独立复核及主控 11 项静态产物回归全部通过。[方案与验收](docs/plans/20261122-file-upload-panel-lifecycle.md)
+
+
+## 文档大纲面板读取取消、重建确认框归属与跨标签认证边界（2026-11-22）
+
+修复 `OutlinePanel.vue` 与 `api/outline.ts` 三处异步与会话生命周期缺陷：为 `getOutlineTree` 和 `getOutlineNodeDetail` 透传 `AbortSignal` 并在抽屉关闭、切换章节、重新加载、跨标签换号与卸载时中止在途读取（保留写操作 `rebuildOutline` 不强行中止），同步屏蔽 `isCancel`/`aborted` 误报错误态与错误提示；为 `onRebuild` 的 `ElMessageBox.confirm` 增加归属集合追踪，仅在本面板存在未结清重建确认框时于失效路径调用 `ElMessageBox.close?.()`，避免误关无关弹窗；补齐 `onAuthChange` 与 `getAuthContext`/`isAuthContextCurrent` 校验并兼容 `userStore.token` 监听，消除跨标签 `localStorage.clear()` 后恢复同 token 时抽屉残留与旧响应写入风险。TDD 原像 `test-file-lifecycle.mjs` 失败 24 项，修后 74/74 全绿；双端浏览器脚本 `scripts/verify-file-lifecycle.cjs`、独立复核及主控 8 项静态产物回归全部通过。[方案与验收](docs/plans/20261122-outline-panel-lifecycle.md)
+
+
 ## 后端服务层参数清洗、空密码防刷与空切片批次护栏（2026-11-22）
 
 修复后端 3 处离线可复现的真实服务层边界缺陷：`KnowledgeServiceImpl.updateKnowledge` 补齐 `dto`/空标题/空内容、HTML 标签剥离后空标题及 `UserContext` 判空防线，杜绝纯标签输入（如 `<script>...</script>`、`<b></b>`）绕过校验写入空标题；`UserServiceImpl.register`/`login` 补齐空 DTO/空白用户名前置拦截，并在 `passwordEncoder.matches` 前对 `password == null` 短路处理，消除 HTTP 500 `IllegalArgumentException` 并保证失败锁定计数不被绕过；`ChunkServiceImpl.saveChunks` 在过滤空白切片后判空，避免向 `chunkMapper.insertBatch` 传入空列表触发非法批量 SQL。补充 11 项离线 JUnit5/Mockito 单测并纳入 `scripts/test-offline.py` 白名单（67 → 69 类），TDD 原像 19 项失败 6 项，修后离线全量 69 类 / 619 项用例 0 失败，独立复核通过。[方案与验收](docs/plans/20261122-backend-validation-guards.md)

@@ -1,6 +1,22 @@
 # 产品待办（Product Backlog）
 
 <!--
+- [x] 修复 `TokenUsageMapper.xml`（`selectEmbeddingSummary` 补齐 `todayCost`/`monthCost`）与 `TokenUsageServiceImpl`（负 token 上游钳制、大数饱和、`recordChat(null)` 跳过、`summary(null)` 拦截与 `trend` 空列表归一化），扩展离线 Java 白名单至 70 类 / 630 用例全绿。[验收记录](plans/20261124-token-usage-summary-guards.md)
+-->
+
+<!--
+- [x] 修复 `LearningRecordPractice.vue` 删除确认框遗留/叠开/过期误删与 `initialize()` 未复位 `historyOpen` 导致假性空态两处缺陷，新增 `test-learning-records-lifecycle.mjs`（原像 2/12 → 12/12 全绿）并扩展 `verify-learning-records.cjs`，已完成本机 8 项验收。[验收记录](plans/20261122-learning-records-lifecycle.md)
+-->
+
+<!--
+- [x] 修复 `FileUploadPanel.vue` / `api/modules/knowledge.ts` 轮询 `getFileById` 未中止 `AbortSignal`、取消误计失败、空 token 未拦匿名上传及跨标签 `clear()+同token` 未失效四处缺陷，扩展 `test-file-lifecycle.mjs`（原像失败 13 项 → 87/87 全绿）及双端浏览器验收，已完成本机 11 项验收。[验收记录](plans/20261122-file-upload-panel-lifecycle.md)
+-->
+
+<!--
+- [x] 修复 `OutlinePanel.vue` / `api/outline.ts` 标题树与节点详情未取消 `AbortSignal`、重建确认框遗留与跨标签 `clear()+同token` 未失效三处缺陷，扩展 `test-file-lifecycle.mjs`（原像失败 24 项 → 74/74 全绿）及双端浏览器验收，已完成本机 8 项验收。[验收记录](plans/20261122-outline-panel-lifecycle.md)
+-->
+
+<!--
 - [x] 修复后端 3 处服务层边界缺陷：`KnowledgeServiceImpl.updateKnowledge` 清洗后空标题落库与空上下文、`UserServiceImpl.login/register` 空 DTO/空密码 500 与防刷绕过、`ChunkServiceImpl.saveChunks` 全空白切片非法批量 SQL，扩展离线 Java 白名单至 69 类 / 619 用例全绿。[验收记录](plans/20261122-backend-validation-guards.md)
 -->
 

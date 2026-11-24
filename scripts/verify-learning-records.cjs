@@ -691,6 +691,61 @@ async function checkPracticeRead(browser, kind, code, depart) {
   } finally { gate?.release(); await context.close() }
 }
 
+async function checkDeleteConfirmAndHistoryReset(browser) {
+  const context = await isolatedContext(browser, { viewport: { width: 1280, height: 900 } })
+  const state = await fixture(context)
+  const page = await context.newPage()
+  page.setDefaultTimeout(10000)
+  const browserErrors = []
+  page.on('pageerror', (error) => browserErrors.push(error.message))
+  try {
+    await openChapter(page)
+    await button(page, '开始记录作答').click()
+    await input(page).waitFor({ state: 'visible' })
+    await button(page, '删除学习记录').click()
+    const box = page.locator('.el-message-box')
+    await box.waitFor({ state: 'visible' })
+    await page.locator('.study-drawer .op-close').dispatchEvent('click')
+    await page.locator('.study-drawer').waitFor({ state: 'hidden' })
+    await box.waitFor({ state: 'hidden' })
+    assert.equal(countOp(state, 'delete'), 0)
+    assert.deepEqual(browserErrors, [])
+    console.log('PASS: closing outline drawer unmounts panel and closes owned delete confirmation')
+
+    await page.locator('.outline-btn').click()
+    await selectChapter(page, 'JWT 认证')
+    await loadRecord(page, 501)
+    await button(page, '删除学习记录').click()
+    await box.waitFor({ state: 'visible' })
+    await page.evaluate(() => {
+      const token = localStorage.getItem('akb_token')
+      localStorage.clear()
+      if (token) localStorage.setItem('akb_token', token)
+      window.dispatchEvent(new StorageEvent('storage', { key: null, storageArea: localStorage }))
+    })
+    await box.waitFor({ state: 'hidden' })
+    assert.equal(countOp(state, 'delete'), 0)
+    assert.deepEqual(browserErrors, [])
+    console.log('PASS: cross-tab clear + same-token restore closes owned delete confirmation')
+
+    if (!await panel(page).isVisible()) {
+      await page.locator('.outline-btn').click()
+      await selectChapter(page, 'JWT 认证')
+    }
+    await showHistory(page)
+    assert.equal(await button(page, '最近20次').getAttribute('aria-expanded'), 'true')
+    await historyRow(page, 501).waitFor({ state: 'visible' })
+    await selectChapter(page, '资源授权')
+    assert.equal(await button(page, '最近20次').getAttribute('aria-expanded'), 'false')
+    assert.equal(await panel(page).getByText('本文件还没有学习记录。', { exact: true }).count(), 0)
+    assert.deepEqual(state.unexpected, [])
+    assert.deepEqual(browserErrors, [])
+    console.log('PASS: switching chapters resets historyOpen and avoids false empty-history text')
+  } finally {
+    await context.close()
+  }
+}
+
 async function main() {
   const browser = await chromium.launch({ headless: true, ...(process.env.PLAYWRIGHT_EXECUTABLE_PATH ? { executablePath: process.env.PLAYWRIGHT_EXECUTABLE_PATH } : {}) })
   try {
@@ -705,6 +760,7 @@ async function main() {
     await checkConcurrentPracticeReads(browser)
     await checkDeletedDrafts(browser)
     await checkDeleteHistory(browser)
+    await checkDeleteConfirmAndHistoryReset(browser)
     const failedHistoryContext = await isolatedContext(browser)
     const failedHistory = await fixture(failedHistoryContext)
     const failedHistoryPage = await failedHistoryContext.newPage()

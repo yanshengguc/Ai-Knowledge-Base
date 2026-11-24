@@ -32,7 +32,9 @@
             coalesce(sum(total_tokens), 0)    as totalTokens,
             coalesce(sum(cost_cny), 0)        as totalCost,
             coalesce(sum(case when create_time >= curdate() then total_tokens else 0 end), 0) as todayTokens,
-            coalesce(sum(case when create_time >= date_format(now(), '%Y-%m-01') then total_tokens else 0 end), 0) as monthTokens
+            coalesce(sum(case when create_time >= curdate() then cost_cny else 0 end), 0)     as todayCost,
+            coalesce(sum(case when create_time >= date_format(now(), '%Y-%m-01') then total_tokens else 0 end), 0) as monthTokens,
+            coalesce(sum(case when create_time >= date_format(now(), '%Y-%m-01') then cost_cny else 0 end), 0)     as monthCost
         from token_usage
         where type = 'embedding'
     </select>

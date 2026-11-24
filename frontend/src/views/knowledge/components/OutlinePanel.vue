@@ -188,7 +188,9 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import axios from 'axios'
 import { useUserStore } from '@/stores/user'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 import { useI18n } from 'vue-i18n'
 import { Close, Fold, FullScreen, Loading, Refresh } from '@element-plus/icons-vue'
 import { getOutlineNodeDetail, getOutlineTree, rebuildOutline } from '@/api/outline'
@@ -209,6 +211,9 @@ const { t } = useI18n()
 const userStore = useUserStore()
 let alive = true
 let sessionGeneration = 0
+let treeController: AbortController | null = null
+let detailController: AbortController | null = null
+const openConfirms = new Set<symbol>()
 
 // 半屏/全屏由用户决定:桌面默认半屏、移动端默认全屏,偏好持久化、与原文预览共享
 const { fullscreen, size, toggle } = useDrawerSize('min(1360px, 96vw)')
@@ -280,8 +285,26 @@ function open(file: { id: number; fileName?: string }) {
   void loadTree(file.id)
 }
 
+function abortTree() {
+  treeController?.abort()
+  treeController = null
+}
+
+function abortDetail() {
+  detailController?.abort()
+  detailController = null
+}
+
+function closeOwnedConfirm() {
+  if (!openConfirms.size) return
+  openConfirms.clear()
+  if (typeof ElMessageBox !== 'undefined') ElMessageBox.close?.()
+}
+
 /** 每次打开都是新会话，包括关闭后重开同一文件。 */
 function invalidateSession() {
+  abortTree()
+  closeOwnedConfirm()
   sessionGeneration += 1
   treeSeq.value += 1
   resetDetail()
@@ -294,23 +317,33 @@ function invalidateSession() {
 }
 
 function currentSession() {
-  return { generation: sessionGeneration, fileId: activeFileId.value, token: userStore.token }
+  return {
+    generation: sessionGeneration,
+    fileId: activeFileId.value,
+    token: userStore.token,
+    auth: getAuthContext(),
+  }
 }
 
 function isCurrent(session: ReturnType<typeof currentSession>) {
   return alive && visible.value && session.generation === sessionGeneration
     && session.fileId === activeFileId.value && session.token === userStore.token
+    && isAuthContextCurrent(session.auth)
+}
+
+function handleAuthChange() {
+  if (visible.value) visible.value = false
+  else invalidateSession()
 }
 
 watch(visible, (open) => { if (!open) invalidateSession() }, { flush: 'sync' })
-watch(() => userStore.token, () => {
-  if (visible.value) visible.value = false
-  else invalidateSession()
-}, { flush: 'sync' })
-onBeforeUnmount(() => { alive = false; invalidateSession() })
+watch(() => userStore.token, handleAuthChange, { flush: 'sync' })
+const unsubscribeAuth = onAuthChange(handleAuthChange)
+onBeforeUnmount(() => { alive = false; unsubscribeAuth(); invalidateSession() })
 
 /** 切换节点时递增序号,丢弃在途响应。 */
 function resetDetail() {
+  abortDetail()
   detailSeq.value += 1
   activeNodeId.value = null
   detail.value = null
@@ -321,23 +354,27 @@ function resetDetail() {
 async function loadTree(fileId: number) {
   const session = currentSession()
   if (!isCurrent(session) || session.fileId !== fileId) return
+  abortTree()
+  const controller = new AbortController()
+  treeController = controller
   const seq = ++treeSeq.value
   treeLoading.value = true
   treeFailed.value = false
   try {
-    const res = await getOutlineTree(fileId)
+    const res = await getOutlineTree(fileId, controller.signal)
     if (!isCurrent(session) || seq !== treeSeq.value) return
     const vo = res.data
     const nodes = (vo?.nodes || []) as OutlineNodeVO[]
     treeData.value = buildTree(nodes)
     totalCount.value = vo?.nodeCount ?? nodes.length
-  } catch {
-    if (!isCurrent(session) || seq !== treeSeq.value) return
+  } catch (error) {
+    if (axios.isCancel(error) || controller.signal.aborted || !isCurrent(session) || seq !== treeSeq.value) return
     treeData.value = []
     totalCount.value = 0
     treeFailed.value = true
     ElMessage.error(t('outline.loadFailed'))
   } finally {
+    if (treeController === controller) treeController = null
     if (isCurrent(session) && seq === treeSeq.value) {
       treeLoading.value = false
     }
@@ -361,21 +398,25 @@ function onNodeClick(data: OutlineTreeNode) {
 async function loadDetail(nodeId: number | null) {
   const session = currentSession()
   if (nodeId == null || !isCurrent(session)) return
+  abortDetail()
+  const controller = new AbortController()
+  detailController = controller
   const seq = ++detailSeq.value
   activeNodeId.value = nodeId
   detailLoading.value = true
   detailFailed.value = false
   detail.value = null
   try {
-    const res = await getOutlineNodeDetail(nodeId)
+    const res = await getOutlineNodeDetail(nodeId, controller.signal)
     if (!isCurrent(session) || seq !== detailSeq.value) return
     const vo = res.data
     detail.value = vo ? { ...vo, sourceChunks: vo.sourceChunks || [] } : null
-  } catch {
-    if (!isCurrent(session) || seq !== detailSeq.value) return
+  } catch (error) {
+    if (axios.isCancel(error) || controller.signal.aborted || !isCurrent(session) || seq !== detailSeq.value) return
     detailFailed.value = true
     ElMessage.error(t('outline.detailFailed'))
   } finally {
+    if (detailController === controller) detailController = null
     if (isCurrent(session) && seq === detailSeq.value) {
       detailLoading.value = false
     }
@@ -389,10 +430,14 @@ async function onRebuild() {
   // 确认框也属于本次操作，等待确认期间即锁定，避免重复确认/POST。
   rebuilding.value = true
   try {
+    const confirmToken = Symbol('outline-rebuild-confirm')
+    openConfirms.add(confirmToken)
     try {
       await ElMessageBox.confirm(t('outline.rebuildConfirm'), t('outline.rebuild'), { type: 'warning' })
     } catch {
       return
+    } finally {
+      openConfirms.delete(confirmToken)
     }
     if (!isCurrent(session)) return
     const res = await rebuildOutline(id)

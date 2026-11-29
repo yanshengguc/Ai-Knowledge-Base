@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { chat as apiChat, clearChat as apiClearChat } from '@/api/modules/knowledge'
-import { getAuthContext, getToken, isAuthContextCurrent, type AuthContext } from '@/utils/auth'
+import { clearToken, getAuthContext, getToken, isAuthContextCurrent, type AuthContext } from '@/utils/auth'
+import router from '@/router'
 import type { ChatResponse, ToolTraceEvent } from '@/types/api'
 
 export interface StreamRequest {
@@ -55,12 +56,25 @@ interface ActiveRun {
 let activeRun: ActiveRun | null = null
 let messagesOwner: AuthContext | null = null
 
+class UnauthorizedError extends Error {}
+
+function handleUnauthorized(context: AuthContext, clearActive?: () => void): void {
+  if (!isAuthContextCurrent(context)) return
+  clearActive?.()
+  clearToken()
+  if (typeof ElMessage !== 'undefined') ElMessage.error('登录已过期,请重新登录')
+  void router.push('/login')
+}
+
 async function reserveRun(token: string | null): Promise<string> {
   const response = await fetch(`${CHAT_URL}/runs`, {
     method: 'POST', headers: { Authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(15_000),
   })
-  const result = await response.json()
+  const result = (await response.json().catch(() => ({}))) ?? {}
+  if (response.status === 401 || result?.code === 401) {
+    throw new UnauthorizedError(result?.message || result?.error || '登录已过期,请重新登录')
+  }
   if (!response.ok || result.code !== 200 || !result.data?.runId) throw new Error(result.message || '无法创建本轮任务')
   return result.data.runId
 }
@@ -76,10 +90,13 @@ function cancelRun(run: ActiveRun): Promise<void> {
         method: 'POST', headers: { Authorization: `Bearer ${run.token}` },
         signal: AbortSignal.timeout(15_000),
       })
-      const result = await response.json()
+      const result = (await response.json().catch(() => ({}))) ?? {}
+      if (response.status === 401 || result?.code === 401) {
+        throw new UnauthorizedError(result?.message || result?.error || '登录已过期,请重新登录')
+      }
       if (!response.ok || result.code !== 200) throw new Error(result.message || '后端停止未确认,请重试停止')
     })().then(() => { run.cancelFailed = false }).catch(error => {
-      run.cancelFailed = true
+      run.cancelFailed = !(error instanceof UnauthorizedError)
       run.cancellation = undefined
       throw error
     })
@@ -175,6 +192,10 @@ export const useChatStore = defineStore('chat', {
       if (!run) return false
         try { await cancelRun(run) }
         catch (error) {
+          if (error instanceof UnauthorizedError) {
+            handleUnauthorized(run.context, () => { if (activeRun === run) activeRun = null; this.sending = false })
+            return false
+          }
           if (activeRun !== run || !isAuthContextCurrent(run.context)) return false
           throw error
         }
@@ -231,6 +252,10 @@ export const useChatStore = defineStore('chat', {
           body: JSON.stringify({ ...request, runId }),
           signal: controller.signal,
         })
+        if (resp.status === 401) {
+          const result = (await resp.json().catch(() => ({}))) ?? {}
+          throw new UnauthorizedError(result?.message || result?.error || '登录已过期,请重新登录')
+        }
         if (!resp.ok || !resp.body) {
           throw new Error(`stream failed: ${resp.status}`)
         }
@@ -239,7 +264,10 @@ export const useChatStore = defineStore('chat', {
         // 响应不是事件流,读 JSON 把原因显示在对话气泡里,避免静默卡住
         const contentType = resp.headers.get('content-type') || ''
         if (contentType.includes('application/json')) {
-          const result = await resp.json()
+          const result = (await resp.json().catch(() => ({}))) ?? {}
+          if (result?.code === 401) {
+            throw new UnauthorizedError(result?.message || result?.error || '登录已过期,请重新登录')
+          }
           assistantMsg.content = result.message || '回答失败,请稍后再试。'
           assistantMsg.error = true
           assistantMsg.retryable = true
@@ -251,9 +279,55 @@ export const useChatStore = defineStore('chat', {
         let buffer = ''
         let completed = false
 
+        const processEvent = (evt: string) => {
+          const dataLines = evt.split(/\r?\n/).filter((line) => line.startsWith('data:'))
+          if (dataLines.length === 0) return
+          const data = dataLines.map((line) => line.slice(5).replace(/^ /, '')).join('\n')
+          if (data === '[DONE]') return
+          // 按事件名区分:refs 是 JSON 数组,tool 是工具轨迹 JSON,其余为 token 文本。
+          // 注意 Spring SseEmitter 输出的是 "event:refs"(无空格),不能用 includes('event: refs')
+          if (/^event:\s*run$/m.test(evt)) {
+            return
+          } else if (/^event:\s*stopped$/m.test(evt)) {
+            assistantMsg.stopped = true
+            assistantMsg.retryable = true
+          } else if (/^event:\s*error$/m.test(evt)) {
+            assistantMsg.error = true
+            assistantMsg.retryable = true
+            if (!assistantMsg.content) assistantMsg.content = data
+          } else if (/^event:\s*refs$/m.test(evt)) {
+            completed = true
+            try {
+              assistantMsg.references = JSON.parse(data)
+            } catch {
+              /* 忽略解析失败 */
+            }
+            assistantMsg.streaming = false
+          } else if (/^event:\s*tool$/m.test(evt)) {
+            try {
+              if (!assistantMsg.toolCalls) assistantMsg.toolCalls = []
+              assistantMsg.toolCalls.push(JSON.parse(data) as ToolTraceEvent)
+            } catch {
+              /* 忽略解析失败 */
+            }
+          } else {
+            assistantMsg.content += data
+            assistantMsg.loading = false
+            assistantMsg.streaming = true
+          }
+        }
+
         while (true) {
           const { done, value } = await reader.read()
-          if (done) break
+          if (done) {
+            if (activeRun === run && !controller.signal.aborted) {
+              buffer += decoder.decode()
+              for (const evt of buffer.split(/\r?\n\r?\n/)) {
+                if (evt) processEvent(evt)
+              }
+            }
+            break
+          }
           if (activeRun !== run || controller.signal.aborted) break
           buffer += decoder.decode(value, { stream: true })
 
@@ -261,59 +335,40 @@ export const useChatStore = defineStore('chat', {
           const events = buffer.split(/\r?\n\r?\n/)
           buffer = events.pop() || ''
           for (const evt of events) {
-            const dataLines = evt.split(/\r?\n/).filter((line) => line.startsWith('data:'))
-            if (dataLines.length === 0) continue
-            const data = dataLines.map((line) => line.slice(5).replace(/^ /, '')).join('\n')
-            if (data === '[DONE]') continue
-            // 按事件名区分:refs 是 JSON 数组,tool 是工具轨迹 JSON,其余为 token 文本。
-            // 注意 Spring SseEmitter 输出的是 "event:refs"(无空格),不能用 includes('event: refs')
-            if (/^event:\s*run$/m.test(evt)) {
-              continue
-            } else if (/^event:\s*stopped$/m.test(evt)) {
-              assistantMsg.stopped = true
-              assistantMsg.retryable = true
-            } else if (/^event:\s*error$/m.test(evt)) {
-              assistantMsg.error = true
-              assistantMsg.retryable = true
-              if (!assistantMsg.content) assistantMsg.content = data
-            } else if (/^event:\s*refs$/m.test(evt)) {
-              completed = true
-              try {
-                assistantMsg.references = JSON.parse(data)
-              } catch {
-                /* 忽略解析失败 */
-              }
-              assistantMsg.streaming = false
-            } else if (/^event:\s*tool$/m.test(evt)) {
-              try {
-                if (!assistantMsg.toolCalls) assistantMsg.toolCalls = []
-                assistantMsg.toolCalls.push(JSON.parse(data) as ToolTraceEvent)
-              } catch {
-                /* 忽略解析失败 */
-              }
-            } else {
-              assistantMsg.content += data
-              assistantMsg.loading = false
-              assistantMsg.streaming = true
-            }
+            processEvent(evt)
           }
         }
         if (!completed && !assistantMsg.stopped && !assistantMsg.error && !controller.signal.aborted) {
           throw new Error('连接中断,可重新生成回答。')
         }
       } catch (e) {
-        if (controller.signal.aborted) {
+        if (e instanceof UnauthorizedError) {
+          if (!assistantMsg.content) assistantMsg.content = e.message
+          assistantMsg.error = true
+          assistantMsg.retryable = true
+          handleUnauthorized(context, () => { if (activeRun === run) activeRun = null; this.sending = false })
+        } else if (controller.signal.aborted) {
           try { await cancelRun(run); assistantMsg.stopped = true }
-          catch {
-            assistantMsg.error = true
-            assistantMsg.content += '\n\n后端停止未确认,请再次点击停止生成。'
+          catch (cancelError) {
+            if (cancelError instanceof UnauthorizedError) {
+              handleUnauthorized(context, () => { if (activeRun === run) activeRun = null; this.sending = false })
+            } else {
+              assistantMsg.error = true
+              assistantMsg.content += '\n\n后端停止未确认,请再次点击停止生成。'
+            }
           }
           assistantMsg.retryable = true
         } else {
           if (!assistantMsg.content) assistantMsg.content = e instanceof Error ? e.message : '抱歉,回答失败,请稍后再试。'
           assistantMsg.error = true
           assistantMsg.retryable = true
-          try { await cancelRun(run) } catch { /* retain the stop button for retry */ }
+          try { await cancelRun(run) }
+          catch (cancelError) {
+            if (cancelError instanceof UnauthorizedError) {
+              handleUnauthorized(context, () => { if (activeRun === run) activeRun = null; this.sending = false })
+            }
+            /* retain the stop button for retry */
+          }
         }
       } finally {
         assistantMsg.loading = false

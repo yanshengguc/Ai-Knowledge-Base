@@ -354,6 +354,45 @@ try {
       assert.ok(buttons.includes('knowledge.export'), 'export button must use localized knowledge.export key')
     } finally { t.unmount(); dialogs.forEach(box => box.reject('cancel')); await t.end() }
   })
+  await test('unmount closes owned open delete confirmation and ignores late resolve without DELETE', async () => {
+    const t = await deleteFixture(1), dialogs = []
+    globalThis.ElMessageBox.confirm = () => { const box = deferred(); dialogs.push(box); return box.promise }
+    try {
+      const pending = t.vm.onDelete(t.vm.list[0]); await turn()
+      assert.equal(dialogs.length, 1)
+      assert.equal(t.closedBoxes, 0)
+      t.unmount(); await turn()
+      assert.equal(t.closedBoxes, 1, 'unmount with open delete confirmation must close the stale message box once')
+      dialogs[0].resolve(); await pending; await turn()
+      assert.equal(t.calls.filter(c => c.config.method === 'delete').length, 0, 'late confirm resolve after unmount must not send DELETE')
+    } finally { t.unmount(); dialogs.forEach(box => box.reject('cancel')); await t.end() }
+  })
+  await test('unmount without open delete confirmation or after confirm settles does not call ElMessageBox.close', async () => {
+    const t1 = await deleteFixture(1)
+    try {
+      t1.unmount(); await turn()
+      assert.equal(t1.closedBoxes, 0, 'unmount without open delete confirmation must not call ElMessageBox.close')
+    } finally { await t1.end() }
+    const t2 = await deleteFixture(1), dialogs2 = []
+    globalThis.ElMessageBox.confirm = () => { const box = deferred(); dialogs2.push(box); return box.promise }
+    try {
+      const cancelled = t2.vm.onDelete(t2.vm.list[0]); await turn()
+      dialogs2[0].reject('cancel'); await cancelled; await turn()
+      t2.unmount(); await turn()
+      assert.equal(t2.closedBoxes, 0, 'unmount after cancelled delete confirmation must not call ElMessageBox.close')
+    } finally { t2.unmount(); dialogs2.forEach(box => box.reject('cancel')); await t2.end() }
+    const t3 = await deleteFixture(1), dialogs3 = []
+    globalThis.ElMessageBox.confirm = () => { const box = deferred(); dialogs3.push(box); return box.promise }
+    try {
+      const del = t3.hold('delete /knowledge/1')
+      const deleting = t3.vm.onDelete(t3.vm.list[0]); await turn()
+      dialogs3[0].resolve(); await turn()
+      assert.ok(del.call)
+      t3.unmount(); await turn()
+      assert.equal(t3.closedBoxes, 0, 'unmount after delete confirmation already settled must not call ElMessageBox.close')
+      del.resolve('captured'); await deleting; await turn()
+    } finally { t3.unmount(); dialogs3.forEach(box => box.reject('cancel')); await t3.end() }
+  })
 } finally {
   await Promise.all(Object.values(entries).map(filename => rm(filename, { force: true })))
   delete globalThis.localStorage

@@ -16,7 +16,7 @@ const before = process.env.AUTH_SESSION_SOURCE_BEFORE
 await mkdir(out, { recursive: true })
 const paths = {
   auth: 'src/utils/auth.ts', request: 'src/api/request.ts', userApi: 'src/api/modules/user.ts',
-  knowledge: 'src/api/modules/knowledge.ts', user: 'src/stores/user.ts', Login: 'src/views/auth/Login.vue', List: 'src/views/knowledge/List.vue', Layout: 'src/layouts/Layout.vue',
+  knowledge: 'src/api/modules/knowledge.ts', user: 'src/stores/user.ts', routerIndex: 'src/router/index.ts', Login: 'src/views/auth/Login.vue', List: 'src/views/knowledge/List.vue', Layout: 'src/layouts/Layout.vue',
 }
 const entries = Object.fromEntries(Object.keys(paths).map(name => [name, path.join(out, `${name}-${process.pid}.mjs`)]))
 const aliases = { '@/utils/auth': 'auth', '@/api/request': 'request', '@/api/modules/user': 'userApi', '@/api/modules/knowledge': 'knowledge', '@/stores/user': 'user' }
@@ -31,15 +31,21 @@ const ok = data => ({ code: 200, message: 'success', data })
 const renderer = createRenderer({ createElement: type => ({ type, children: [] }), insert: (n, p) => p.children.push(n), remove: () => {}, setElementText: () => {}, createText: text => ({ text }), setText: () => {}, createComment: () => ({}), setComment: () => {}, parentNode: () => null, nextSibling: () => null, patchProp: () => {} })
 for (const [name, relative] of Object.entries(paths)) {
   let filename = path.join(root, relative)
-  if (before && ['auth', 'request', 'user', 'Login', 'List', 'Layout'].includes(name)) filename = path.join(before, 'frontend', relative)
+  if (before && ['auth', 'request', 'user', 'routerIndex', 'Login', 'List', 'Layout'].includes(name)) filename = path.join(before, 'frontend', relative)
   let source = await readFile(filename, 'utf8')
   if (relative.endsWith('.vue')) source = compileScript(parse(source).descriptor, { id: `actual-auth-${name}` }).content
   source = ts.transpileModule(source, { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext } }).outputText
   source = source.replaceAll('import.meta.env.VITE_API_BASE', 'undefined')
+  if (name === 'routerIndex') {
+    source = source.replace(/import\(['"]@\/stores\/user['"]\)/g, `import(${JSON.stringify(urls.user)})`)
+    source = source.replace(/import\(['"]@\/(?:views|layouts)\/[^'"]+['"]\)/g, 'Promise.resolve({})')
+  }
   source = source.replace(/^import[^\n]+from ['"]([^'"]+)['"];?$/gm, (line, dependency) => {
     if (aliases[dependency]) return line.replace(/['"][^'"]+['"];?$/, JSON.stringify(urls[aliases[dependency]]))
     if (['vue', 'pinia', 'axios'].includes(dependency)) return line.replace(/['"][^'"]+['"];?$/, JSON.stringify(import.meta.resolve(dependency)))
-    if (dependency === 'vue-router') return 'const useRouter=()=>globalThis.__authFixture.router; const router=globalThis.__authRouter; const useRoute=()=>({path:"/knowledge"})'
+    if (dependency === 'vue-router') return name === 'routerIndex'
+      ? 'const createRouter=()=>({ beforeEach(fn){ globalThis.__routerBeforeEach=fn } }); const createWebHistory=()=>({})'
+      : 'const useRouter=()=>globalThis.__authFixture.router; const router=globalThis.__authRouter; const useRoute=()=>({path:"/knowledge"})'
     if (dependency === '@/stores/chat') return 'const useChatStore=()=>globalThis.__authFixture.chat'
     if (dependency === '@/i18n') return 'const setLocale=()=>{}'
     if (dependency.endsWith('.vue')) return `const ${line.match(/^import\s+(\w+)/)[1]}={}`
@@ -56,6 +62,7 @@ let pass = 0, fail = 0
 async function test(name, body) { try { await body(); pass++; console.log(`PASS ${name}`) } catch (error) { fail++; console.error(`FAIL ${name}: ${error.stack}`) } }
 try {
   const auth = await import(urls.auth), request = (await import(urls.request)).default, { useUserStore } = await import(urls.user)
+  await import(urls.routerIndex)
   const Login = (await import(urls.Login)).default, List = (await import(urls.List)).default, Layout = (await import(urls.Layout)).default
   Login.render = List.render = Layout.render = () => h('div')
   function fixture(initial = 'A') {
@@ -335,6 +342,181 @@ try {
       assert.equal(auth.getToken(), outcome === 'success' ? null : 'A'); assert.equal(t.store.token, outcome === 'success' ? '' : 'A'); assert.deepEqual(t.chat.messages, outcome === 'success' ? [] : ['current chat']); assert.deepEqual(t.routes, outcome === 'success' ? ['/login'] : []); assert.equal(t.messages.length, 1); assert.equal(t.messages[0][0], outcome === 'success' ? 'success' : 'error')
     } finally { t.end() }
   })
-} finally { for (const filename of Object.values(entries)) await rm(filename, { force: true }); delete globalThis.__authFixture; delete globalThis.__authRouter; delete globalThis.localStorage }
+  await test('Layout cross-tab switch A to admin B refreshes profile and closes mobile drawer', async () => {
+    const t = fixture('A')
+    try {
+      const layout = t.mount(Layout); await turn()
+      assert.equal(t.store.id, 1); assert.equal(t.store.username, 'A'); assert.equal(t.store.isAdmin, false)
+      layout.state.mobileMenuVisible = true
+      localStorage.setItem('akb_token', 'B')
+      nativeStorageListeners.forEach(listener => listener({ key: 'akb_token', storageArea: localStorage, oldValue: 'A', newValue: 'B' }))
+      await turn()
+      assert.equal(layout.state.mobileMenuVisible, false)
+      assert.equal(t.calls.filter(c => c.url === '/user/me' && c.token === 'Bearer B').length, 1)
+      assert.equal(t.store.id, 2); assert.equal(t.store.username, 'B'); assert.equal(t.store.isAdmin, true); assert.equal(localStorage.getItem('akb_username'), 'B')
+    } finally { t.end() }
+  })
+  await test('Layout cross-tab switch admin B back to non-admin A downgrades isAdmin and updates profile', async () => {
+    const t = fixture('B')
+    try {
+      const layout = t.mount(Layout); await turn()
+      assert.equal(t.store.id, 2); assert.equal(t.store.username, 'B'); assert.equal(t.store.isAdmin, true)
+      localStorage.setItem('akb_token', 'A')
+      nativeStorageListeners.forEach(listener => listener({ key: 'akb_token', storageArea: localStorage, oldValue: 'B', newValue: 'A' }))
+      await turn()
+      assert.equal(t.calls.filter(c => c.url === '/user/me' && c.token === 'Bearer A').length, 1)
+      assert.equal(t.store.id, 1); assert.equal(t.store.username, 'A'); assert.equal(t.store.isAdmin, false); assert.equal(localStorage.getItem('akb_username'), 'A')
+    } finally { t.end() }
+  })
+  await test('Layout cross-tab localStorage.clear followed by restored token re-fetches profile', async () => {
+    const t = fixture('A')
+    try {
+      const layout = t.mount(Layout); await turn()
+      assert.equal(t.store.id, 1); assert.equal(t.store.username, 'A')
+      const before = t.calls.filter(c => c.url === '/user/me').length
+      localStorage.clear()
+      localStorage.setItem('akb_token', 'A')
+      nativeStorageListeners.forEach(listener => listener({ key: null, storageArea: localStorage, oldValue: null, newValue: null }))
+      await turn()
+      assert.equal(t.calls.filter(c => c.url === '/user/me').length, before + 1)
+      assert.equal(t.store.id, 1); assert.equal(t.store.username, 'A'); assert.equal(t.store.isAdmin, false)
+      void layout
+    } finally { t.end() }
+  })
+  await test('Layout cross-tab logout clears store without requesting /user/me or navigating', async () => {
+    const t = fixture('A')
+    try {
+      const layout = t.mount(Layout); await turn()
+      layout.state.mobileMenuVisible = true
+      const before = t.calls.filter(c => c.url === '/user/me').length
+      localStorage.removeItem('akb_token')
+      nativeStorageListeners.forEach(listener => listener({ key: 'akb_token', storageArea: localStorage, oldValue: 'A', newValue: null }))
+      await turn()
+      assert.equal(layout.state.mobileMenuVisible, false)
+      assert.equal(t.store.token, ''); assert.equal(t.store.id, null); assert.equal(t.store.username, ''); assert.equal(t.store.isAdmin, false)
+      assert.equal(t.calls.filter(c => c.url === '/user/me').length, before)
+      assert.deepEqual(t.routes, [])
+    } finally { t.end() }
+  })
+  await test('Layout unmount cleans up auth listener so later cross-tab switch sends zero /user/me', async () => {
+    const t = fixture('A')
+    try {
+      const layout = t.mount(Layout); await turn()
+      layout.app.unmount()
+      const before = t.calls.filter(c => c.url === '/user/me').length
+      localStorage.setItem('akb_token', 'B')
+      nativeStorageListeners.forEach(listener => listener({ key: 'akb_token', storageArea: localStorage, oldValue: 'A', newValue: 'B' }))
+      await turn()
+      assert.equal(t.calls.filter(c => c.url === '/user/me').length, before)
+    } finally { t.end() }
+  })
+  await test('Layout rapid cross-tab switches A -> B -> C prevent stale B profile from overwriting C', async () => {
+    const t = fixture('A'), pendingB = deferred()
+    try {
+      t.handlers.set('/user/me', config => {
+        const token = config.headers.get('Authorization')
+        if (token === 'Bearer B') return pendingB.promise
+        if (token === 'Bearer C') return ok({ id: 3, username: 'C', admin: false })
+        return ok({ id: 1, username: 'A', admin: false })
+      })
+      const layout = t.mount(Layout); await turn()
+      assert.equal(t.store.id, 1); assert.equal(t.store.username, 'A')
+      localStorage.setItem('akb_token', 'B')
+      nativeStorageListeners.forEach(listener => listener({ key: 'akb_token', storageArea: localStorage, oldValue: 'A', newValue: 'B' }))
+      await turn()
+      localStorage.setItem('akb_token', 'C')
+      nativeStorageListeners.forEach(listener => listener({ key: 'akb_token', storageArea: localStorage, oldValue: 'B', newValue: 'C' }))
+      await turn()
+      pendingB.resolve(ok({ id: 2, username: 'B', admin: true }))
+      await turn()
+      assert.equal(t.store.token, 'C'); assert.equal(t.store.id, 3); assert.equal(t.store.username, 'C'); assert.equal(t.store.isAdmin, false)
+      assert.equal(localStorage.getItem('akb_username'), 'C')
+      void layout
+    } finally { pendingB.resolve(ok({ id: 2, username: 'B', admin: true })); t.end() }
+  })
+  await test('concurrent same-session ensureProfile awaits newer in-flight profile when Call #1 settles first', async () => {
+    const t = fixture('B'), first = deferred(), second = deferred(); let count = 0
+    try {
+      t.handlers.set('/user/me', () => ++count === 1 ? first.promise : second.promise)
+      const p1 = t.store.ensureProfile(), p2 = t.store.ensureProfile()
+      let p1Done = false; p1.then(() => { p1Done = true })
+      await turn()
+      first.resolve(ok({ id: 1, username: 'stale', admin: false }))
+      await turn()
+      assert.equal(p1Done, false, 'Call #1 must wait for newer in-flight same-session ensureProfile')
+      second.resolve(ok({ id: 2, username: 'B', admin: true }))
+      await p1
+      assert.equal(p1Done, true)
+      assert.equal(t.store.isAdmin, true)
+      assert.equal(t.store.id, 2)
+      await p2
+    } finally { first.resolve(ok({ id: 1, username: 'stale', admin: false })); second.resolve(ok({ id: 2, username: 'B', admin: true })); t.end() }
+  })
+  await test('concurrent ensureProfile returns cleanly on cross-account switch A -> B without waiting or overwriting B', async () => {
+    const t = fixture('A'), pendingA = deferred(), pendingB = deferred()
+    try {
+      t.handlers.set('/user/me', config => config.headers.get('Authorization') === 'Bearer A' ? pendingA.promise : pendingB.promise)
+      const p1 = t.store.ensureProfile(); await turn()
+      auth.setToken('B')
+      const p2 = t.store.ensureProfile()
+      let p2Done = false; p2.then(() => { p2Done = true })
+      await turn()
+      pendingA.resolve(ok({ id: 1, username: 'A', admin: true }))
+      await p1
+      assert.equal(p2Done, false, 'Old Account A ensureProfile must not block waiting on Account B')
+      assert.equal(t.store.token, 'B'); assert.equal(t.store.id, null); assert.equal(t.store.isAdmin, false)
+      pendingB.resolve(ok({ id: 2, username: 'B', admin: true }))
+      await p2
+      assert.equal(t.store.id, 2); assert.equal(t.store.isAdmin, true)
+    } finally { pendingA.resolve(ok({ id: 1, username: 'A', admin: true })); pendingB.resolve(ok({ id: 2, username: 'B', admin: true })); t.end() }
+  })
+  await test('real router.beforeEach on /admin with concurrent ensureProfile grants true to real admin', async () => {
+    const t = fixture('B'), first = deferred(), second = deferred(); let count = 0
+    try {
+      t.handlers.set('/user/me', () => ++count === 1 ? first.promise : second.promise)
+      const guard = globalThis.__routerBeforeEach({ name: 'admin', meta: { requiresAdmin: true } })
+      await turn()
+      const layoutCall = t.store.ensureProfile()
+      await turn()
+      first.resolve(ok({ id: 2, username: 'B', admin: true }))
+      await turn()
+      second.resolve(ok({ id: 2, username: 'B', admin: true }))
+      const result = await guard
+      await layoutCall
+      assert.equal(result, true)
+    } finally { first.resolve(ok({ id: 2, username: 'B', admin: true })); second.resolve(ok({ id: 2, username: 'B', admin: true })); t.end() }
+  })
+  await test('real router.beforeEach on /admin redirects to login when session logs out while ensureProfile is pending', async () => {
+    const t = fixture('B'), pending = deferred()
+    try {
+      t.handlers.set('/user/me', () => pending.promise)
+      const guard = globalThis.__routerBeforeEach({ name: 'admin', meta: { requiresAdmin: true } })
+      await turn()
+      auth.clearToken()
+      pending.resolve(ok({ id: 2, username: 'B', admin: true }))
+      const result = await guard
+      assert.deepEqual(result, { name: 'login' })
+    } finally { pending.resolve(ok({ id: 2, username: 'B', admin: true })); t.end() }
+  })
+  await test('real router.beforeEach on /admin re-fetches profile and redirects to knowledge on cross-tab switch B -> A', async () => {
+    const t = fixture('B'), pendingB = deferred()
+    try {
+      t.handlers.set('/user/me', config => {
+        const token = config.headers.get('Authorization')
+        if (token === 'Bearer B') return pendingB.promise
+        return ok({ id: 1, username: 'A', admin: false })
+      })
+      const guard = globalThis.__routerBeforeEach({ name: 'admin', meta: { requiresAdmin: true } })
+      await turn()
+      localStorage.setItem('akb_token', 'A')
+      nativeStorageListeners.forEach(listener => listener({ key: 'akb_token', storageArea: localStorage, oldValue: 'B', newValue: 'A' }))
+      pendingB.resolve(ok({ id: 2, username: 'B', admin: true }))
+      const result = await guard
+      assert.equal(t.calls.filter(c => c.url === '/user/me' && c.token === 'Bearer A').length, 1)
+      assert.equal(t.store.id, 1); assert.equal(t.store.isAdmin, false)
+      assert.deepEqual(result, { name: 'knowledge' })
+    } finally { pendingB.resolve(ok({ id: 2, username: 'B', admin: true })); t.end() }
+  })
+} finally { for (const filename of Object.values(entries)) await rm(filename, { force: true }); delete globalThis.__authFixture; delete globalThis.__authRouter; delete globalThis.__routerBeforeEach; delete globalThis.localStorage }
 console.log(`RESULT ${pass} passed; ${fail} failed`)
 if (fail) process.exitCode = 1

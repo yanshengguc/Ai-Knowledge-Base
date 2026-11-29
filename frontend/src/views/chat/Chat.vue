@@ -320,10 +320,18 @@ function openSaveNote(idx: number) {
 
 // 刷新后从后端恢复会话历史(Redis 存 chat:{userId})
 let mounted = true
+let activeSend: symbol | null = null
+const openConfirms = new Set<symbol>()
 let historyController = new AbortController()
 let historyContext: AuthContext = getAuthContext()
 let pageAuthContext: AuthContext = historyContext
 let stopAuthSubscription: (() => void) | null = null
+function closeOwnedConfirm() {
+  if (openConfirms.size > 0) {
+    openConfirms.clear()
+    if (typeof ElMessageBox !== 'undefined') ElMessageBox.close?.()
+  }
+}
 async function loadHistory(context: AuthContext, controller: AbortController) {
   if (!context.token) return
   const messagesAtRequest = chatStore.messages
@@ -338,6 +346,8 @@ async function loadHistory(context: AuthContext, controller: AbortController) {
 }
 onBeforeUnmount(() => {
   mounted = false
+  activeSend = null
+  closeOwnedConfirm()
   stopAuthSubscription?.()
   historyController.abort()
   void chatStore.stop().catch(() => { /* disconnect/expiry remains the fallback */ })
@@ -345,7 +355,9 @@ onBeforeUnmount(() => {
 onMounted(() => {
   stopAuthSubscription = onAuthChange(context => {
     pageAuthContext = context
-    ElMessageBox.close()
+    activeSend = null
+    openConfirms.clear()
+    if (typeof ElMessageBox !== 'undefined') ElMessageBox.close?.()
     historyController.abort()
     historyContext = context
     historyController = new AbortController()
@@ -362,21 +374,30 @@ onMounted(() => {
 })
 
 async function onSend() {
+  if (activeSend) return
   const context = getAuthContext()
   chatStore.syncAuthContext()
   const msg = input.value.trim()
   if (!msg) return
-  if (chatStore.sending) {
-    try { await chatStore.stop() }
-    catch { ElMessage.error('后端停止未确认,请重试停止'); return }
-    if (!isAuthContextCurrent(context)) { chatStore.syncAuthContext(); return }
+  const token = Symbol('chat-send')
+  activeSend = token
+  try {
+    if (chatStore.sending) {
+      try { await chatStore.stop() }
+      catch { ElMessage.error('后端停止未确认,请重试停止'); return }
+      if (!mounted || activeSend !== token || !isAuthContextCurrent(context)) { chatStore.syncAuthContext(); return }
+    }
+    historyController.abort()
+    input.value = ''
+    toolsExpanded.value = false
+    scrollToBottom()
+    const sendingPromise = chatStore.sendStream(msg, webSearchOn.value, agentOn.value)
+    if (activeSend === token) activeSend = null
+    await sendingPromise
+    scrollToBottom()
+  } finally {
+    if (activeSend === token) activeSend = null
   }
-  historyController.abort()
-  input.value = ''
-  toolsExpanded.value = false
-  scrollToBottom()
-  await chatStore.sendStream(msg, webSearchOn.value, agentOn.value)
-  scrollToBottom()
 }
 
 async function onStop() {
@@ -394,12 +415,18 @@ async function onRetry(idx: number) {
 
 async function onClear() {
   const context = getAuthContext()
-  if (chatStore.messages.length === 0) return
+  if (chatStore.messages.length === 0 || openConfirms.size > 0) return
+  const confirmToken = Symbol('chat-clear-confirm')
+  openConfirms.add(confirmToken)
   try {
-    await ElMessageBox.confirm(t('chat.clearConfirm'), t('chat.clearTitle'), { type: 'warning' })
+    try {
+      await ElMessageBox.confirm(t('chat.clearConfirm'), t('chat.clearTitle'), { type: 'warning' })
+    } finally {
+      openConfirms.delete(confirmToken)
+    }
     if (!mounted || pageAuthContext.generation !== context.generation || pageAuthContext.token !== context.token || !isAuthContextCurrent(context)) return
     await chatStore.clear()
-    if (mounted && pageAuthContext.generation === context.generation && pageAuthContext.token === context.token && isAuthContextCurrent(context)) ElMessageBox.close()
+    if (mounted && pageAuthContext.generation === context.generation && pageAuthContext.token === context.token && isAuthContextCurrent(context)) ElMessageBox.close?.()
   } catch {
     // 取消
   }

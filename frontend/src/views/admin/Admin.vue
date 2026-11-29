@@ -145,10 +145,11 @@ import { useUserStore } from '@/stores/user'
 
 const { t } = useI18n()
 const router = useRouter()
+const userStore = useUserStore()
 // The router authorized this session; a replacement account must enter via the guard again.
 const context = getAuthContext()
 let active = true
-const current = () => active && !!context.token && isAuthContextCurrent(context)
+const current = () => active && !!context.token && isAuthContextCurrent(context) && userStore.isAdmin
 let overviewRequest: AbortController | null = null
 let usersRequest: AbortController | null = null
 let refreshSequence = 0
@@ -166,7 +167,6 @@ const size = 10
 const keyword = ref('')
 type UsersQuery = { page: number; size: number; keyword?: string }
 let appliedQuery: UsersQuery = { page: 1, size }
-const userStore = useUserStore()
 /** 当前登录用户 id:用于禁用"自己这一行"的写操作按钮 */
 const currentUserId = computed(() => userStore.id)
 
@@ -386,7 +386,14 @@ const unsubscribeAuth = onAuthChange(next => {
   void router.push(next.token ? '/knowledge' : '/login')
 })
 onBeforeUnmount(() => { invalidate(); unsubscribeAuth() })
-onMounted(loadAll)
+onMounted(() => {
+  if (!current()) {
+    invalidate()
+    void router.push(context.token ? '/knowledge' : '/login')
+    return
+  }
+  void loadAll()
+})
 </script>
 
 <style scoped lang="scss">

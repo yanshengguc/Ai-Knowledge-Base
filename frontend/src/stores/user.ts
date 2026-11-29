@@ -14,10 +14,12 @@ export const useUserStore = defineStore('user', () => {
   let profileSequence = 0
   let loginSequence = 0
   let activeLogin: { sequence: number; context: AuthContext; committed: boolean } | null = null
+  let activeProfile: { context: AuthContext; promise: Promise<void> } | null = null
 
   // Auth owns invalidation; subscription keeps Pinia current without request -> store imports.
   const unsubscribe = onAuthChange(context => {
     profileSequence += 1
+    activeProfile = null
     token.value = context.token || ''
     id.value = null
     username.value = ''
@@ -29,17 +31,31 @@ export const useUserStore = defineStore('user', () => {
     const context = getAuthContext(), sequence = ++profileSequence
     if (!context.token) { isAdmin.value = false; return }
     const current = () => sequence === profileSequence && isAuthContextCurrent(context)
-    try {
-      const res = await getMe()
-      if (!current()) return
-      id.value = res.data?.id ?? null
-      isAdmin.value = !!res.data?.admin
-      if (res.data?.username) {
-        username.value = res.data.username
-        localStorage.setItem('akb_username', res.data.username)
+    const entry: { context: AuthContext; promise: Promise<void> } = {
+      context,
+      promise: Promise.resolve(),
+    }
+    activeProfile = entry
+    entry.promise = (async () => {
+      try {
+        const res = await getMe()
+        if (!current()) return
+        id.value = res.data?.id ?? null
+        isAdmin.value = !!res.data?.admin
+        if (res.data?.username) {
+          username.value = res.data.username
+          localStorage.setItem('akb_username', res.data.username)
+        }
+      } catch {
+        if (current()) isAdmin.value = false
+      } finally {
+        if (activeProfile === entry) activeProfile = null
       }
-    } catch {
-      if (current()) isAdmin.value = false
+    })()
+    await entry.promise
+    while (!current() && activeProfile && activeProfile !== entry
+      && isAuthContextCurrent(context) && isAuthContextCurrent(activeProfile.context)) {
+      await activeProfile.promise
     }
   }
 

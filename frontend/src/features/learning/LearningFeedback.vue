@@ -335,10 +335,26 @@ function onAuthStorage(event: StorageEvent) {
   }
 }
 
-watch(() => [props.record.id, props.record.userId, userStore.id, userStore.token, eligible.value], () => {
-  clearForIdentityChange()
-  if (eligible.value && sessionToken) void loadStatus()
-}, { flush: 'sync' })
+watch(
+  () => [props.record.id, props.record.userId, userStore.id, userStore.token, eligible.value] as const,
+  ([nextRecordId, nextRecordUserId, nextUserId, nextToken, nextEligible], [prevRecordId, prevRecordUserId, prevUserId, prevToken, prevEligible]) => {
+    // Same-session profile hydration (null -> record.userId) confirms existing ownership without changing identity.
+    if (
+      nextRecordId === prevRecordId
+      && nextRecordUserId === prevRecordUserId
+      && nextToken === prevToken
+      && nextEligible === prevEligible
+      && prevUserId == null
+      && nextUserId === nextRecordUserId
+      && isAuthContextCurrent(sessionContext)
+    ) {
+      return
+    }
+    clearForIdentityChange()
+    if (eligible.value && sessionToken) void loadStatus()
+  },
+  { flush: 'sync' },
+)
 
 onMounted(() => {
   window.addEventListener('storage', onAuthStorage)

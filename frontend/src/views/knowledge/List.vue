@@ -177,6 +177,13 @@ let activePage: ListRead | null = null
 let activeCategories: ListRead | null = null
 let listedContext: ListRead['context'] | null = null
 const deleting = shallowReactive(new Map<number, ListRead['context']>())
+const openConfirms = new Set<symbol>()
+function closeOwnedConfirm() {
+  if (openConfirms.size > 0) {
+    openConfirms.clear()
+    if (typeof ElMessageBox !== 'undefined') ElMessageBox.close?.()
+  }
+}
 // 关键词/分类变更统一防抖:同一 tick 内多次变更(如清空筛选同时改两项)只发 1 次请求
 let reloadTimer: ReturnType<typeof setTimeout> | undefined
 function cancelReload() {
@@ -241,7 +248,7 @@ watch(dialogVisible, () => { createSession += 1 }, { flush: 'sync' })
 const unsubscribeAuth = onAuthChange(context => {
   if (!alive) return
   cancelExports()
-  if (deleting.size > 0 && typeof ElMessageBox !== 'undefined') ElMessageBox.close?.()
+  closeOwnedConfirm()
   deleting.clear()
   clearReads()
   createSession += 1
@@ -401,7 +408,13 @@ async function onDelete(item: KnowledgeVO) {
   if (!context || !canConfirmDelete(context) || isDeleting(item.id)) return
   deleting.set(item.id, context)
   try {
-    await ElMessageBox.confirm(t('knowledge.deleteConfirm', { name: item.title }), t('common.confirm'), { type: 'warning' })
+    const confirmToken = Symbol('list-delete-confirm')
+    openConfirms.add(confirmToken)
+    try {
+      await ElMessageBox.confirm(t('knowledge.deleteConfirm', { name: item.title }), t('common.confirm'), { type: 'warning' })
+    } finally {
+      openConfirms.delete(confirmToken)
+    }
     if (deleting.get(item.id) !== context || !canConfirmDelete(context)) return
     await deleteKnowledge(item.id)
     if (!alive || deleting.get(item.id) !== context || !isAuthContextCurrent(context)) return
@@ -427,6 +440,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   alive = false
+  closeOwnedConfirm()
+  deleting.clear()
   cancelExports()
   createSession += 1
   unsubscribeAuth()

@@ -95,7 +95,7 @@ try {
   const i18n = (await import(urls.i18n)).default
   Admin.render = () => null // Presentation is not part of this setup behavior test.
 
-  async function fixture(token = 'synthetic-account-A') {
+  async function fixture(token = 'synthetic-account-A', { profile = { id: 1, username: 'synthetic-admin', admin: true } } = {}) {
     if (token) auth.setToken(token)
     else auth.clearToken()
     const calls = [], messages = [], pending = [], boxes = [], routes = []
@@ -123,7 +123,7 @@ try {
     request.defaults.adapter = async config => {
       calls.push(config)
       let data
-      if (config.url === '/user/me') data = { id: 1, username: 'synthetic-admin', admin: true }
+      if (config.url === '/user/me') data = profile
       else if (config.url === '/admin/overview') data = { fileStatus: { SUCCESS: 1, FAILED: 2, PROCESSING: 3, CUSTOM: 4 } }
       else if (config.method === 'get' && config.url === '/admin/users') {
         const start = (config.params.page - 1) * config.params.size
@@ -143,8 +143,8 @@ try {
     const store = useUserStore(pinia)
     await store.ensureProfile()
     assert.equal(store.token, token || '')
-    assert.equal(store.id, token ? 1 : null)
-    assert.equal(store.isAdmin, !!token)
+    assert.equal(store.id, token ? profile.id : null)
+    assert.equal(store.isAdmin, !!token && !!profile.admin)
     const app = renderer.createApp(Admin)
     app.use(pinia)
     app.use(i18n)
@@ -172,9 +172,9 @@ try {
       },
     }
   }
-  async function test(name, body, token) {
+  async function test(name, body, token, options) {
     count += 1
-    const fixtureState = await fixture(token)
+    const fixtureState = await fixture(token, options)
     try {
       await body(fixtureState)
       console.log(`PASS ${name}`)
@@ -410,6 +410,20 @@ try {
     }
     assert.deepEqual(f.boxes, []); assert.deepEqual(f.writes(), [])
   })
+  await test('lazy-chunk TOCTOU non-admin switch redirects to /knowledge with zero admin reads or writes', async f => {
+    assert.deepEqual(f.calls.filter(c => c.url !== '/user/me'), [])
+    assert.deepEqual(f.routes, ['/knowledge'])
+    await f.vm.loadAll()
+    const operation = f.vm.onDeleteUser(row)
+    assert.deepEqual(f.boxes, [])
+    await operation
+    assert.deepEqual(f.calls.filter(c => c.url !== '/user/me'), [])
+  }, 'synthetic-non-admin', { profile: { id: 2, username: 'non-admin', admin: false } })
+  await test('lazy-chunk TOCTOU empty token redirects to /login with zero API calls and zero boxes', async f => {
+    assert.deepEqual(f.calls, [])
+    assert.deepEqual(f.boxes, [])
+    assert.deepEqual(f.routes, ['/login'])
+  }, '')
   console.log(`RESULT tests=${count} failures=${failures}`)
   process.exitCode = failures ? 1 : 0
 } finally {

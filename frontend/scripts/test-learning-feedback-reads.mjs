@@ -212,6 +212,100 @@ try {
       assert.deepEqual(t.messages, [])
     } finally { await t.end() }
   })
+  await test('same-user profile hydration (null -> record.userId) preserves in-flight non-history POST feedback', async () => {
+    const t = await fixture({ history: false })
+    try {
+      assert.equal(t.user.id, null)
+      const post = t.hold('post /learning/records/501/feedback')
+      const done = t.click('learning.feedbackGenerate'); await turn()
+      assert.equal(t.s.busy, true)
+      const statusCount = t.count(statusKey)
+      t.user.id = 1; await turn()
+      assert.equal(t.count(statusKey), statusCount)
+      assert.equal(t.s.busy, true)
+      post.resolve('default'); await done; await turn()
+      assert.equal(t.s.feedback?.summary, 'Owned summary')
+      assert.equal(t.s.busy, false)
+    } finally { await t.end() }
+  })
+  await test('same-user profile hydration preserves in-flight saved POST feedback and rendered feedback without redundant GET', async () => {
+    const t = await fixture({ history: true })
+    try {
+      assert.equal(t.user.id, null)
+      const post = t.hold('post /learning/records/501/feedback/saved')
+      const done = t.click('learning.feedbackHistoryGenerate'); await turn()
+      const statusCount = t.count(statusKey), savedCount = t.count(savedKey)
+      t.user.id = 1; await turn()
+      post.resolve('default'); await done; await turn()
+      assert.equal(t.s.feedback?.summary, 'Owned summary')
+      assert.equal(t.s.busy, false)
+      assert.equal(t.count(statusKey), statusCount)
+      assert.equal(t.count(savedKey), savedCount)
+    } finally { await t.end() }
+    const rendered = await fixture({ saved: saved() })
+    try {
+      assert.equal(rendered.user.id, null)
+      assert.equal(rendered.s.feedback?.summary, 'Owned summary')
+      const statusCount = rendered.count(statusKey)
+      rendered.user.id = 1; await turn()
+      assert.equal(rendered.s.feedback?.summary, 'Owned summary')
+      assert.equal(rendered.count(statusKey), statusCount)
+    } finally { await rendered.end() }
+  })
+  await test('same-user profile hydration preserves in-flight questioned PUT', async () => {
+    const t = await fixture({ saved: saved('SUCCEEDED', false) })
+    try {
+      assert.equal(t.user.id, null)
+      const put = t.hold('put /learning/records/501/feedback/saved/questioned')
+      const done = t.click('learning.feedbackQuestion'); await turn()
+      t.user.id = 1; await turn()
+      put.resolve('default'); await done; await turn()
+      assert.equal(t.s.questioned, true)
+      assert.equal(t.s.questionBusy, false)
+    } finally { await t.end() }
+  })
+  await test('different-user profile hydration (null -> other userId) still clears rendered and in-flight feedback', async () => {
+    const t = await fixture({ history: false })
+    try {
+      assert.equal(t.user.id, null)
+      const post = t.hold('post /learning/records/501/feedback')
+      const done = t.s.generate(); await turn()
+      t.user.id = 2; await turn()
+      assert.equal(t.s.eligible, false)
+      assert.equal(t.s.busy, false)
+      assert.equal(t.s.feedback, null)
+      post.resolve('default'); await done; await turn()
+      assert.equal(t.s.feedback, null)
+    } finally { await t.end() }
+  })
+  await test('non-null userStore.id change (1 -> null or 1 -> 2) still clears rendered feedback', async () => {
+    const t = await fixture({ saved: saved() })
+    try {
+      t.user.id = 1; await turn()
+      assert.equal(t.s.feedback?.summary, 'Owned summary')
+      const statusCount = t.count(statusKey), reload = t.hold(statusKey)
+      t.user.id = null; await turn()
+      assert.equal(t.s.feedback, null)
+      assert.equal(t.count(statusKey), statusCount + 1)
+      reload.resolve('default'); await turn()
+      t.user.id = 1; await turn()
+      assert.equal(t.s.feedback?.summary, 'Owned summary')
+      t.user.id = 2; await turn()
+      assert.equal(t.s.feedback, null)
+      assert.equal(t.s.eligible, false)
+    } finally { await t.end() }
+  })
+  await test('same-user profile hydration after stale auth generation still clears and reloads', async () => {
+    const t = await fixture({ saved: saved() })
+    try {
+      assert.equal(t.user.id, null)
+      assert.equal(t.s.feedback?.summary, 'Owned summary')
+      const statusCount = t.count(statusKey)
+      auth.beginAuthAttempt()
+      t.user.id = 1; await turn()
+      assert.equal(t.count(statusKey), statusCount + 1)
+    } finally { await t.end() }
+  })
 } finally {
   for (const file of Object.values(entries)) await rm(file, { force: true })
   delete globalThis.localStorage; delete globalThis.sessionStorage; delete globalThis.window; delete globalThis.ElMessage; delete globalThis.__feedbackFixture

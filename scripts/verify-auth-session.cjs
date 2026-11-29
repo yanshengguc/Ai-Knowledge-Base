@@ -24,7 +24,10 @@ async function fixture(context) {
   await context.route('**/*', async route => {
     const url = new URL(route.request().url())
     if (url.origin !== base) { state.external.push(url.href); return route.abort() }
-    if (!url.pathname.startsWith('/api/')) return route.continue()
+    if (!url.pathname.startsWith('/api/')) {
+      if (url.pathname === '/fixture-identity-tab') return route.fulfill({ contentType: 'text/html', body: '<title>Fixture identity tab</title>' })
+      return route.continue()
+    }
     assert.equal(url.origin, base)
     const method = route.request().method(), key = `${method} ${url.pathname}`, authorization = route.request().headers().authorization || '', user = authorization.replace('Bearer synthetic-', '')
     state.requests.push({ key, user })
@@ -35,7 +38,7 @@ async function fixture(context) {
       state.posts[body.username] = (state.posts[body.username] || 0) + 1
       if (body.username === 'C' && state.loginGate) await state.loginGate.promise
       data = body.username === 'C' && state.leaveUnauthorized ? { code: 401, message: 'late login C unauthorized', data: null } : ok(`synthetic-${body.username}`)
-    } else if (key === 'GET /api/user/me') data = ok({ id: user === 'B' ? 2 : 1, username: user, admin: false })
+    } else if (key === 'GET /api/user/me') data = ok(user === 'AdminB' ? { id: 3, username: 'AdminB', admin: true } : { id: user === 'B' ? 2 : 1, username: user, admin: false })
     else if (key === 'GET /api/knowledge/categories') data = ok([])
     else if (key === 'GET /api/knowledge/page') {
       if (user === 'A' && state.oldGate) {
@@ -115,6 +118,56 @@ async function run(browser, device, viewport) {
       state.oldGate = null
       await logout(page)
     }
+    await login(page, 'A')
+    await page.locator('.header .username').filter({ hasText: /^A$/ }).waitFor()
+    await page.waitForLoadState('networkidle')
+    if (device === 'desktop') {
+      assert.equal(await page.locator('.aside .el-menu-item', { hasText: '管理端' }).count(), 0)
+    } else {
+      await page.getByRole('button', { name: '打开导航菜单', exact: true }).click()
+      await page.locator('.el-drawer:visible').waitFor()
+      assert.equal(await page.locator('.el-drawer:visible .el-menu-item', { hasText: '管理端' }).count(), 0)
+      await page.keyboard.press('Escape')
+      await page.locator('.el-drawer').waitFor({ state: 'hidden' })
+    }
+    const otherTab = await context.newPage()
+    await otherTab.goto(`${base}/fixture-identity-tab`)
+    await otherTab.evaluate(() => localStorage.setItem('akb_token', 'synthetic-AdminB'))
+    await page.locator('.header .username').filter({ hasText: /^AdminB$/ }).waitFor()
+    await page.waitForLoadState('networkidle')
+    assert.equal(new URL(page.url()).pathname, '/knowledge')
+    if (device === 'desktop') {
+      assert.equal(await page.locator('.aside .el-menu-item', { hasText: '管理端' }).count(), 1)
+    } else {
+      await page.getByRole('button', { name: '打开导航菜单', exact: true }).click()
+      await page.locator('.el-drawer:visible').waitFor()
+      assert.equal(await page.locator('.el-drawer:visible .el-menu-item', { hasText: '管理端' }).count(), 1)
+      await page.keyboard.press('Escape')
+      await page.locator('.el-drawer').waitFor({ state: 'hidden' })
+    }
+    await screenshot(page, `${device}-crosstab-adminB`)
+    await otherTab.evaluate(() => localStorage.setItem('akb_token', 'synthetic-A'))
+    await page.locator('.header .username').filter({ hasText: /^A$/ }).waitFor()
+    await page.waitForLoadState('networkidle')
+    if (device === 'desktop') {
+      assert.equal(await page.locator('.aside .el-menu-item', { hasText: '管理端' }).count(), 0)
+    } else {
+      await page.getByRole('button', { name: '打开导航菜单', exact: true }).click()
+      await page.locator('.el-drawer:visible').waitFor()
+      assert.equal(await page.locator('.el-drawer:visible .el-menu-item', { hasText: '管理端' }).count(), 0)
+      await page.keyboard.press('Escape')
+      await page.locator('.el-drawer').waitFor({ state: 'hidden' })
+    }
+    const beforeCrossTabLogout = state.requests.length
+    await otherTab.evaluate(() => localStorage.removeItem('akb_token'))
+    await page.locator('.header .username').filter({ hasText: /^用户$/ }).waitFor()
+    await page.waitForTimeout(200)
+    assert.equal(state.requests.slice(beforeCrossTabLogout).filter(r => r.key === 'GET /api/user/me').length, 0)
+    assert.equal(state.requests.filter(r => r.key === 'GET /api/user/me' && !r.user).length, 0)
+    await otherTab.close()
+    await page.goto(`${base}/login`)
+    await page.getByPlaceholder('用户名', { exact: true }).waitFor()
+    result.checks.push(`cross-tab switch A -> AdminB -> A updates header username and admin menu on ${device}; cross-tab logout clears identity with zero /user/me`)
     const gate = state.gate('loginGate'); state.leaveUnauthorized = device === 'mobile'
     const messagesBeforeC = await page.evaluate(() => window.__authMessages.length)
     await page.getByPlaceholder('用户名', { exact: true }).fill('C')

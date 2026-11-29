@@ -1,5 +1,5 @@
 import { createRouter, createWebHistory } from 'vue-router'
-import { getToken } from '@/utils/auth'
+import { getAuthContext, getToken, isAuthContextCurrent } from '@/utils/auth'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -42,7 +42,17 @@ router.beforeEach(async (to) => {
     // 动态导入:避免 router -> store -> api/request -> router 的循环依赖
     const { useUserStore } = await import('@/stores/user')
     const userStore = useUserStore()
+    const authContext = getAuthContext()
     await userStore.ensureProfile()
+    if (!getToken()) {
+      return { name: 'login' }
+    }
+    if (!isAuthContextCurrent(authContext)) {
+      await userStore.ensureProfile()
+      if (!getToken()) {
+        return { name: 'login' }
+      }
+    }
     if (!userStore.isAdmin) {
       return { name: 'knowledge' }
     }

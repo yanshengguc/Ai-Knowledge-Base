@@ -126,7 +126,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowDown, ChatDotRound, Clock, Collection, DataAnalysis, Expand, Setting, Share } from '@element-plus/icons-vue'
 import { useUserStore } from '@/stores/user'
 import { useChatStore } from '@/stores/chat'
-import { getAuthContext, isAuthContextCurrent } from '@/utils/auth'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 import { useI18n } from 'vue-i18n'
 import { setLocale } from '@/i18n'
 import AppearanceMenu from '@/components/AppearanceMenu.vue'
@@ -146,12 +146,18 @@ function onResize() {
   if (!isMobile.value) mobileMenuVisible.value = false
 }
 
+const unsubscribeAuth = onAuthChange(next => {
+  mobileMenuVisible.value = false
+  if (!alive || !next.token || !isAuthContextCurrent(next)) return
+  void userStore.ensureProfile()
+})
+
 onMounted(() => {
   window.addEventListener('resize', onResize)
   // 刷新页面后 pinia 状态会重置,需重新拉取以决定管理端入口是否显示
   userStore.ensureProfile()
 })
-onBeforeUnmount(() => { alive = false; window.removeEventListener('resize', onResize) })
+onBeforeUnmount(() => { alive = false; unsubscribeAuth(); window.removeEventListener('resize', onResize) })
 
 async function onCommand(cmd: string) {
   if (cmd === 'logout') {

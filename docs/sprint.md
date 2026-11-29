@@ -1,5 +1,53 @@
 # Sprint 10 · 目标：B-110 知识跳转 MVP（选中文本 → 复用 RAG 检索定位 → 原文高亮）
 
+## 2026-11-29 管理端路由守卫并发 `ensureProfile()` 与懒加载分包 TOCTOU 竞态修复
+
+为 `stores/user.ts` 补齐同会话并发 `ensureProfile()` 等待最新在途结果机制（防误读 `isAdmin === false` 且保留后发胜出语义），为 `router/index.ts` `requiresAdmin` 补齐登出跳 `login` 与换号重检 Profile，为 `Admin.vue` `current()`/`onMounted` 补齐 `userStore.isAdmin` 复核封堵懒加载分包 TOCTOU 窗口。`test-auth-session.mjs` 原像 57/61 → 61/61，`test-admin-lifecycle.mjs` 原像 30/32 → 32/32，主控 8 项静态产物与独立复核全部通过。[验收](plans/20261129-admin-guard-profile-races.md)
+
+## 2026-11-29 问答 Store HTTP 401 会话过期恢复与 SSE 末尾缓冲刷新（P1）
+
+为 `stores/chat.ts` 裸 `fetch` 端点（`/runs`、`/stream`、`/cancel`）补齐安全 JSON 解析与受 `isAuthContextCurrent` 守卫的 401 过期清态及 `/login` 跳转（彻底解决 401 锁死 `sending = true` 并卡住 `Layout.vue` 退出登录的 P1 缺陷，且旧账号 401 不伤新账号），并在 SSE `{ done: true }` 时刷新 `TextDecoder` 与末尾残留事件。`test-chat-cancellation.mjs` 原像 12/18 → 18/18，主控 10 项静态产物与独立复核全部通过。[验收](plans/20261129-chat-401-and-sse-eof.md)
+
+## 2026-11-29 文件上传边界与任务拒绝恢复、LLM Usage 防 NPE 及大纲超长标题截断
+
+为 `FileServiceImpl.uploadFile` 补齐 `fileName`/`contentType`(255) 与 `fileUrl`(500，含 OSS 尽力清理) 长度拦截及 `IOException`/`RejectedExecutionException` 置 `FAILED` 防永久卡死；为 `GenerationServiceImpl` 补齐 `metadata` 与部分 `Usage` 双向判空防 NPE；为 `OutlineIndexServiceImpl.indexFile` 补齐代理对安全的 `title`(500)/`headingPath`(1000) 截断防重建 500。新增 `UploadGenerationAndOutlineGuardTest`（10 项）纳入离线白名单（76 类 / 690 项 0 失败）。[验收](plans/20261129-upload-generation-outline-guards.md)
+
+## 2026-11-29 工具链路 Fail-Closed 鉴权、登录防爆破规范化与知识读取护栏（P1）
+
+彻底移除 `FileSearchServiceImpl` 未登录回退全局 `vectorSearchService.search(...)` 分支并补齐 `params == null` / `userId` Fail-Closed 拦截；为 `KnowledgeStatsTool` 补齐 `userId` Fail-Closed 与空统计防护；将 `UserServiceImpl.login` 的用户名与防爆破键规范化为 `trim()` + `toLowerCase(Locale.ROOT)` 封堵大小写/空格绕过锁定；为 `KnowledgeServiceImpl` 读/导出 4 个入口补齐 `requireUserId()` 拦截。新增 `ToolAuthLockoutAndReadGuardTest`（11 项）纳入离线白名单（75 类 / 680 项 0 失败）。[验收](plans/20261129-tool-auth-lockout-read-guards.md)
+
+## 2026-11-27 布局层跨标签换号 Profile 自动刷新
+
+为 `Layout.vue` 补齐 `onAuthChange` 订阅与 `onBeforeUnmount` 解绑：认证变化时关闭移动端抽屉，仅在 `alive && next.token && isAuthContextCurrent(next)` 时触发 `userStore.ensureProfile()` 刷新顶栏用户名、`userStore.id` 与“管理端”入口（跨标签登出零匿名请求且不破坏子页契约）。`test-auth-session.mjs` 原像 51/56 → 56/56，`verify-auth-session.cjs` 增补双端跨标签 `A → AdminB → A → logout` 实测，主控 11 项静态产物与独立复核全部通过。[验收](plans/20261127-layout-cross-tab-profile-sync.md)
+
+## 2026-11-27 问答连发竞态与问答/知识列表卸载确认框清理
+
+为 `Chat.vue` 补齐 `activeSend` 发送独占守卫（阻断 `await chatStore.stop()` 期间连按 Enter 重复发送/误清输入，以及卸载或换号后继续发起 `sendStream`）与 `openConfirms`/`closeOwnedConfirm()` 卸载/换号安全收起清空确认框；为 `List.vue` 补齐 `openConfirms`/`closeOwnedConfirm()`，确保卸载时仅关闭本页未结清删除确认框且不误伤无关弹窗。新增 `test-chat-view-lifecycle.mjs`（原像 2/6 → 6/6）并扩展 `test-knowledge-list-lifecycle.mjs`（原像 33/34 → 34/34），主控 10 项静态产物与独立复核全部通过。[验收](plans/20261127-chat-list-confirm-send-races.md)
+
+## 2026-11-27 后端注册/建用户长度与并发重名、笔记来源长度及记忆删除防排序规则 500
+
+为 `UserServiceImpl.register` / `AdminServiceImpl.createUser` 补齐 50 字符长度边界与并发 `DuplicateKeyException` 转译；为 `NoteDTO.source` / `KnowledgeServiceImpl.createNote` 补齐 233 字符上限防 `file_type` 溢出；为 `DurableMemoryService.delete` 补齐 ≤ 36 字符可打印 ASCII 校验防 MySQL `ascii_bin` 排序规则 500。新增 `BackendInputBoundaryAndConcurrencyTest` 纳入离线白名单（74 类 / 669 项 0 失败）。[验收](plans/20261127-backend-input-collation-guards.md)
+
+## 2026-11-27 同名重注册旧 JWT 越权修复：`userId` + `username` 双重归属校验（P1）
+
+为 `KnowledgeDetailVO` 补齐 `userId`（兼容升级前无 `userId` 旧缓存回源复核），并在 `KnowledgeServiceImpl`（`loadFromDb`/`readCache`/`updateKnowledge`）、`FileServiceImpl`（`verifyOwnership`/`deleteFile`）与 `OutlineIndexServiceImpl`（`verifyOwnership`）统一强制 `ownerId.equals(knowledge.getUserId())` + `username.equals(author)` 双重校验，封堵删号重注册同名账号下的旧 JWT 越权访问。新增 `OwnershipUserIdIsolationTest` 纳入离线白名单（73 类 / 662 项 0 失败）。[验收](plans/20261127-ownership-userid-isolation.md)
+
+## 2026-11-24 学习反馈组件同用户 Profile 回填竞态修复
+
+修复 `LearningFeedback.vue` 在同会话内 `userStore.id` 由 `null` 回填为 `record.userId` 时误触发 `clearForIdentityChange()` 导致清空已渲染反馈与丢弃在途反馈写请求的竞态，同时完整保留跨用户回填、登出与认证代次过期时的即时清态守卫。`test-learning-feedback-reads.mjs` 原像 20/23 → 23/23，主控 9 项静态产物与 3 组 Playwright 回归一次全通过。[验收](plans/20261124-learning-feedback-profile-race.md)
+
+## 2026-11-24 知识与文件服务层 `UserContext` / 空文件 NPE 防护
+
+补齐 `KnowledgeServiceImpl`（`loadFromDb`/`readCache`/`addKnowledge`/`deleteKnowledge`/`createNote`）与 `FileServiceImpl`（`uploadFile`/`deleteFile`）共 7 处空上下文/空用户名/空文件判空，统一以 `BusinessException` 拦截并阻断写/删/上传。新增 `KnowledgeAndFileUserContextGuardTest` 纳入离线白名单（72 类 / 652 项 0 失败）。[验收](plans/20261124-knowledge-file-usercontext-guards.md)
+
+## 2026-11-24 检索与问答 Fail-Closed 鉴权及消除全局向量检索回退（P1）
+
+为 `RetrievalController.locate`、`ChatController` 全部 6 个入口与 `RetrievalServiceImpl.retrieveTopK` 补齐 `UserContext.getUserId() == null` Fail-Closed 拦截（含 `ChatController` 空 DTO 防 NPE），并移除 `RetrievalServiceImpl` 无用户过滤的 `vectorSearchService.search(...)` 回退分支。新增 `ChatAndRetrievalAuthGuardTest` 纳入离线白名单（71 类 / 644 项 0 失败）。[验收](plans/20261124-retrieval-chat-auth-fail-closed.md)
+
+## 2026-11-24 知识详情 VO 补齐 `category` 修复编辑清空分类（P1）
+
+为 `KnowledgeDetailVO` 补齐 `category` 字段并在 `KnowledgeServiceImpl.loadFromDb` 赋值，修复 `Detail.vue` 不显示分类标签及 `EditKnowledgeDialog.vue` 保存编辑时把数据库 `knowledge.category` 静默清空为 `NULL` 的 P1 数据损坏问题。TDD 原像失败 2 项，修后聚焦 5 类 40/40、全量离线 70 类 / 633 项 0 失败。[验收](plans/20261124-knowledge-detail-category.md)
+
 ## 2026-11-24 后端 Token 用量向量月费用与服务边界护栏
 
 补齐 `TokenUsageMapper.xml`（`selectEmbeddingSummary` 增加 `todayCost` 与 `monthCost`）并加固 `TokenUsageServiceImpl`（上游负 token 钳制、大数饱和防 `int` 溢出、`recordChat(null)` 跳过、`summary(null)` 未登录拦截及空 `trend` 归一化）。新增 `TokenUsageServiceAndMapperTest` 并纳入离线白名单（70 类 / 630 项 0 失败）。[验收](plans/20261124-token-usage-summary-guards.md)

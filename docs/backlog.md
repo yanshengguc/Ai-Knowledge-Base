@@ -1,6 +1,54 @@
 # 产品待办（Product Backlog）
 
 <!--
+- [x] [P2] 修复 `stores/user.ts` 同会话并发 `ensureProfile()` 提前返回误拒管理员、`router/index.ts` `requiresAdmin` 等待期间登出/换号未重检及 `Admin.vue` 懒加载分包 TOCTOU 越权挂载三处缺陷；扩展 `test-auth-session.mjs`（原像 57/61 → 61/61）与 `test-admin-lifecycle.mjs`（原像 30/32 → 32/32），已完成本机 8 项验收。[验收记录](plans/20261129-admin-guard-profile-races.md)
+-->
+
+<!--
+- [x] [P1] 修复 `stores/chat.ts` 裸 `fetch` 端点忽略 HTTP 401 / `code: 401` 导致 `sending` 永久锁死并卡住 `Layout.vue` 退出登录，以及 SSE 读流 EOF 未刷新 `TextDecoder`/丢弃末尾未带 `\n\n` 事件两处缺陷；扩展 `test-chat-cancellation.mjs`（原像 12/18 → 18/18 全绿），已完成本机 10 项验收。[验收记录](plans/20261129-chat-401-and-sse-eof.md)
+-->
+
+<!--
+- [x] [P2] 修复 `FileServiceImpl.uploadFile` 字段长度无界（孤儿 OSS 上传/500）及 `IOException`/`RejectedExecutionException` 永久卡死 `PROCESSING`、`GenerationServiceImpl` 部分 `Usage` 空值 NPE 与 `OutlineIndexServiceImpl.rebuild` 超长标题数据库 500；新增 `UploadGenerationAndOutlineGuardTest` 扩展离线 Java 白名单至 76 类 / 690 用例全绿。[验收记录](plans/20261129-upload-generation-outline-guards.md)
+-->
+
+<!--
+- [x] [P1] 修复 `FileSearchServiceImpl` 未登录回退全局跨用户向量检索与空参数 NPE、`KnowledgeStatsTool` 空上下文与空统计 NPE、`UserServiceImpl.login` 大小写/首尾空格绕过防爆破锁定，以及 `KnowledgeServiceImpl` 4 个读/导出入口缺失 `UserContext` 拦截；新增 `ToolAuthLockoutAndReadGuardTest` 扩展离线 Java 白名单至 75 类 / 680 用例全绿。[验收记录](plans/20261129-tool-auth-lockout-read-guards.md)
+-->
+
+<!--
+- [x] [P2] 修复 `Layout.vue` 跨标签换号或 `localStorage.clear()` 恢复同 token 后未重新调用 `userStore.ensureProfile()` 导致顶栏用户名退回“用户”、`userStore.id` 停留 `null` 与“管理端”入口不更新的缺陷，扩展 `test-auth-session.mjs`（原像 51/56 → 56/56）与双端 `verify-auth-session.cjs`，已完成本机 11 项验收。[验收记录](plans/20261127-layout-cross-tab-profile-sync.md)
+-->
+
+<!--
+- [x] [P2] 修复 `Chat.vue` 在 `await chatStore.stop()` 期间快速连按 Enter 导致重复发送/相互取消与卸载遗留清空确认框，以及 `List.vue` 卸载遗留删除确认框缺陷（统一使用 `openConfirms`/`closeOwnedConfirm()` 防误伤无关弹窗），新增 `test-chat-view-lifecycle.mjs`（原像 2/6 → 6/6）并扩展 `test-knowledge-list-lifecycle.mjs`（原像 33/34 → 34/34），已完成本机 10 项验收。[验收记录](plans/20261127-chat-list-confirm-send-races.md)
+-->
+
+<!--
+- [x] [P2] 修复 `UserServiceImpl.register` / `AdminServiceImpl.createUser` 超长字段与并发 `DuplicateKeyException` 500、`NoteDTO.source` / `createNote` 溢出 `file_type(255)` 500 及 `DurableMemoryService.delete` 非 ASCII/超长 ID 触发 MySQL `ascii_bin` 排序规则 500，新增 `BackendInputBoundaryAndConcurrencyTest` 扩展离线 Java 白名单至 74 类 / 669 用例全绿。[验收记录](plans/20261127-backend-input-collation-guards.md)
+-->
+
+<!--
+- [x] [P1] 修复 `KnowledgeServiceImpl` / `FileServiceImpl` / `OutlineIndexServiceImpl` 6 处仅按 `username == author` 校验归属导致同名重注册账号被旧 JWT 越权读写改删的缺陷，补齐 `KnowledgeDetailVO.userId` 与旧缓存回源校验，新增 `OwnershipUserIdIsolationTest` 扩展离线 Java 白名单至 73 类 / 662 用例全绿。[验收记录](plans/20261127-ownership-userid-isolation.md)
+-->
+
+<!--
+- [x] [P2] 修复 `LearningFeedback.vue` 在同会话 `ensureProfile()` 回填 `userStore.id`（`null -> record.userId`）时误清已渲染或丢弃在途反馈的竞态缺陷，扩展 `test-learning-feedback-reads.mjs`（原像 20/23 → 23/23 全绿），已完成本机 9 项验收。[验收记录](plans/20261124-learning-feedback-profile-race.md)
+-->
+
+<!--
+- [x] [P2] 修复 `KnowledgeServiceImpl`（`loadFromDb`/`readCache`/`addKnowledge`/`deleteKnowledge`/`createNote`）与 `FileServiceImpl`（`uploadFile`/`deleteFile`）共 7 处空 `UserContext`/`username`/空文件触发 `NullPointerException` 缺陷，新增 `KnowledgeAndFileUserContextGuardTest` 扩展离线 Java 白名单至 72 类 / 652 用例全绿。[验收记录](plans/20261124-knowledge-file-usercontext-guards.md)
+-->
+
+<!--
+- [x] [P1] 修复 `RetrievalController.locate`、`ChatController` 6 个入口与 `RetrievalServiceImpl.retrieveTopK` 缺少 `UserContext.getUserId()` 判空及回退全局无隔离 `vectorSearchService.search(...)` 检索的 Fail-Open 风险，新增 `ChatAndRetrievalAuthGuardTest` 扩展离线 Java 白名单至 71 类 / 644 用例全绿。[验收记录](plans/20261124-retrieval-chat-auth-fail-closed.md)
+-->
+
+<!--
+- [x] [P1] 修复 `KnowledgeDetailVO` 与 `KnowledgeServiceImpl.loadFromDb` 丢失 `category` 字段导致 `Detail.vue` 分类标签缺失且 `EditKnowledgeDialog.vue` 每次保存均清空 `knowledge.category` 为 `NULL` 的数据损坏缺陷，离线全量 70 类 / 633 用例全绿。[验收记录](plans/20261124-knowledge-detail-category.md)
+-->
+
+<!--
 - [x] 修复 `TokenUsageMapper.xml`（`selectEmbeddingSummary` 补齐 `todayCost`/`monthCost`）与 `TokenUsageServiceImpl`（负 token 上游钳制、大数饱和、`recordChat(null)` 跳过、`summary(null)` 拦截与 `trend` 空列表归一化），扩展离线 Java 白名单至 70 类 / 630 用例全绿。[验收记录](plans/20261124-token-usage-summary-guards.md)
 -->
 

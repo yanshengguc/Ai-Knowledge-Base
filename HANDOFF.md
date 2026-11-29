@@ -1,5 +1,65 @@
 # AI-Knowledge-Base 项目交接文档
 
+## 管理端路由守卫并发 `ensureProfile()` 与懒加载分包 TOCTOU 竞态修复（2026-11-29）
+
+修复管理端鉴权链路两处竞态缺陷：`stores/user.ts` 在保留“同会话后发先至/最后发起胜出”语义的前提下新增 `activeProfile` 跟踪，当较早的 `ensureProfile()` 被同会话较新调用覆盖而不写入状态时等待较新调用结清再返回（严格单向等待 DAG，换号立即退出不跨账号阻塞），消除 `router.beforeEach` 并发调用时误读 `isAdmin === false` 误拒真实管理员；`router/index.ts` 在 `requiresAdmin` 守卫中捕获初始 `authContext`，等待 `ensureProfile()` 后已登出直跳 `login`、会话变更重拉新身份 Profile 再判定权限；`Admin.vue`（仅改 `<script setup>`，`<template>` 与 `<style>` 逐字节不变）将 `userStore.isAdmin` 纳入 `current()` 并在 `onMounted` 首行校验，封堵 `() => import('@/views/admin/Admin.vue')` 分包加载期间跨标签换号/登出的 TOCTOU 窗口且发出零 `/api/admin/*` 请求。扩展 `test-auth-session.mjs`（TDD 原像 57/61 → 61/61）与 `test-admin-lifecycle.mjs`（原像 30/32 → 32/32），独立复核及主控 8 项静态产物回归全部通过。[方案与验收](docs/plans/20261129-admin-guard-profile-races.md)
+
+
+## 问答 Store HTTP 401 会话过期恢复与 SSE 末尾缓冲刷新（P1）（2026-11-29）
+
+修复 `frontend/src/stores/chat.ts` 两处核心流式与会话缺陷：其一（P1），为裸 `fetch` 端点 `reserveRun`（`/api/chat/runs`）、`streamMessage`（`/api/chat/stream`，含 HTTP 401 与 HTTP 200 `application/json` `code === 401`）及 `cancelRun`（`/api/chat/runs/{id}/cancel`）统一补齐安全 JSON 解析（`.json().catch(() => ({}))`）与受 `isAuthContextCurrent(context)` 守卫的 `UnauthorizedError`/`handleUnauthorized` 过期恢复——当前会话 401 时释放 `activeRun`/`sending`、清理 token、提示过期并跳 `/login`（`/stream` 401 不再死循环调 `/cancel`，`/cancel` 401 不置 `run.cancelFailed = true` 且 `stop()` 返回 `false` 解除 `Layout.vue` 退出登录卡死），而旧账号迟到 401 绝不影响新账号，非 401 取消失败/超时仍保留重试停止语义；其二（P2），在 SSE 读流 `{ done: true }` 时调用 `decoder.decode()` 刷新多字节 UTF-8 并消费 `buffer` 中末尾未带 `\n\n` 的残留事件（如 `event:refs`/`event:error`），消除正常收尾被误判为“连接中断”。扩展 `frontend/scripts/test-chat-cancellation.mjs` 新增 7 项测试（TDD 原像 12/18 → 修后 18/18），独立复核及主控 10 项静态产物回归（含 4 组双端 Playwright 验收）全部通过。[方案与验收](docs/plans/20261129-chat-401-and-sse-eof.md)
+
+
+## 文件上传边界与任务拒绝恢复、LLM Usage 防 NPE 及大纲超长标题截断（2026-11-29）
+
+修复后端 3 类可靠性与防 500 缺陷：`FileServiceImpl.uploadFile` 在上传 OSS 前校验 `fileName`/`contentType` ≤ 255 字符、上传后校验 `fileUrl` ≤ 500 字符（超长时尽力清理 OSS 避免孤儿对象），并在 `saveFile` 落库 `PROCESSING` 后对 `file.getBytes()` `IOException` 及 `CompletableFuture.runAsync(..., docProcessExecutor)` 拒绝提交（`RejectedExecutionException` / `RuntimeException`）统一将记录置为 `FAILED`（带二级兜底）避免永久卡死删除与同名覆盖；`GenerationServiceImpl` 抽取 `reportUsage` 在 `generate`/`generateStream` 中双向判空 `promptTokens`/`completionTokens` 并补齐 `response.getMetadata()` 判空，避免上游返回部分 `Usage` 触发 NPE 丢弃正常回答；`OutlineIndexServiceImpl.indexFile` 新增代理对安全截断 `truncateToMaxChars`（`title` ≤ 500、`headingPath` ≤ 1000，不动 `MarkdownOutlineParser`），消除超长标题重建大纲 500。新增 `UploadGenerationAndOutlineGuardTest`（10 项）纳入 `scripts/test-offline.py` 白名单（75 → 76 类），TDD 原像 10 项全失败，修后聚焦 8 类 66/66、全量离线 76 类 / 690 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261129-upload-generation-outline-guards.md)
+
+
+## 工具链路 Fail-Closed 鉴权、登录防爆破规范化与知识读取空上下文护栏（P1）（2026-11-29）
+
+修复后端 3 处 P1 安全漏洞与 1 处 P2 空上下文缺口：`FileSearchServiceImpl.execute` 在 `try` 块前补齐 `params == null` 与 `UserContext.getUserId() == null || userId <= 0` 的 Fail-Closed 拦截（抛 `BusinessException("用户未登录")`），彻底移除未登录时回退全局无用户过滤 `vectorSearchService.search(...)` 的跨用户摘要泄露路径，并对 `results`/元素判空；`KnowledgeStatsTool.execute` 补齐未登录 Fail-Closed 拦截与 `counts`/`statusRows` 空值防护；`UserServiceImpl.login` 统一 `username = dto.getUsername().trim()` 并将防爆破 Redis 键规范化为 `"login:fail:" + username.toLowerCase(Locale.ROOT)`，封堵在 `utf8mb4_unicode_ci` 排序规则下通过 `"Alice"`/`"ALICE"`/`" alice "` 变体绕过 5 次失败锁定的漏洞；`KnowledgeServiceImpl` 的 `getKnowledgeList`/`getKnowledgePage`/`getCategories`/`exportMarkdown` 补齐 `requireUserId()`（`"权限不足"`）与空列表防护。对齐 `FileSearchRankingTest` 与 `FileSearchServiceIsolationTest`，新增 `ToolAuthLockoutAndReadGuardTest`（11 项）纳入 `scripts/test-offline.py` 白名单（74 → 75 类），TDD 原像 11 项全失败，修后聚焦 10 类 67/67、全量离线 75 类 / 680 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261129-tool-auth-lockout-read-guards.md)
+
+
+## 布局层跨标签换号 Profile 自动刷新与导航入口实时同步（2026-11-27）
+
+修复 `Layout.vue` 跨标签换号后顶栏用户名与权限入口失步缺陷：`stores/user.ts` 在 `onAuthChange` 中清空 `id`/`username`/`isAdmin` 后，原 `Layout.vue` 仅在 `onMounted` 拉取一次 `userStore.ensureProfile()`，导致另一标签页切换账号或 `localStorage.clear()` 恢复同 token 时当前页顶栏永久退回“用户”、`userStore.id` 停留在 `null` 且管理员账号不显示“管理端”入口。现于 `Layout.vue`（仅改 `<script setup>`，`<template>` 与 `<style>` 逐字节不变）在 `useUserStore()` 之后订阅 `onAuthChange`，变化时收起移动端导航抽屉 `mobileMenuVisible`，仅当 `alive && next.token && isAuthContextCurrent(next)` 成立时调用 `userStore.ensureProfile()`（跨标签登出不发匿名 `/api/user/me` 亦不破坏子页跨标签登出契约），并在 `onBeforeUnmount` 反注册监听器。扩展 `frontend/scripts/test-auth-session.mjs` 新增 6 项真实 SFC 测试（TDD 原像 51/56 → 修后 56/56）并扩展 `scripts/verify-auth-session.cjs` 桌面/移动双端双标签 `A → AdminB → A → logout` 实测，独立复核及主控 11 项静态产物回归全部通过。[方案与验收](docs/plans/20261127-layout-cross-tab-profile-sync.md)
+
+
+## 问答快速连发竞态与问答/知识列表卸载遗留确认框修复（2026-11-27）
+
+修复 `Chat.vue` 与 `List.vue` 两处前端交互与卸载生命周期缺陷：`Chat.vue` 为 `onSend()` 引入 `activeSend` 独占符号守卫，阻断用户在 `await chatStore.stop()` 尚未返回期间连按 Enter 触发重复发送/相互取消或误清空输入框，并在 `stop()` 返回后复核 `mounted && activeSend === token && isAuthContextCurrent(context)`（卸载或换号立即同步认证状态并返回，失败或启动发送后均释放锁）；同时为 `Chat.vue` 的 `onClear()` 与 `List.vue` 的 `onDelete()` 统一补齐 `openConfirms` 归属集合与 `closeOwnedConfirm()`，在组件卸载（`onBeforeUnmount`）或跨标签认证变化（`onAuthChange`）时仅关闭本视图尚未结清的 `ElMessageBox` 确认框而不误伤其他页面/全局弹窗（`List.vue` 卸载时同步清理 `deleting`）。新增第 20 套真实 SFC 单测 `frontend/scripts/test-chat-view-lifecycle.mjs`（TDD 原像 2/6 → 修后 6/6）并扩展 `frontend/scripts/test-knowledge-list-lifecycle.mjs`（原像 33/34 → 34/34），独立复核及主控 10 项静态产物回归（含 3 组双端 Playwright 验收）全部通过。[方案与验收](docs/plans/20261127-chat-list-confirm-send-races.md)
+
+
+## 后端注册/建用户边界与并发重名、笔记来源长度及记忆删除非 ASCII 排序规则防 500 护栏（2026-11-27）
+
+修复后端 3 类未捕获 500 边界与并发缺陷：`UserServiceImpl.register` 与 `AdminServiceImpl.createUser` 补齐 `username`/`nickname` ≤ 50 字符校验（与 `VARCHAR(50)` 一致，并对注册用户名做 `trim()`）及 `DuplicateKeyException` 捕获转 `BusinessException("用户已经存在")`；`NoteDTO.source`（`@Size(max = 233)`）与 `KnowledgeServiceImpl.createNote` 补齐来源长度上限校验，确保拼接 `"text/markdown;source="` 后永不超出 `knowledge_file.file_type`（`VARCHAR(255)`）；`DurableMemoryService.delete` 在 `requireAvailable(userId)` 之后校验记忆 ID 必须为非空可打印 ASCII 且长度 ≤ 36，拦截非 ASCII 路径参数避免触发 MySQL `ascii_bin` 排序规则冲突 500。新增离线单测 `BackendInputBoundaryAndConcurrencyTest`（7 项）纳入 `scripts/test-offline.py` 白名单（73 → 74 类），TDD 原像 7 项全失败，修后聚焦 7 类 107/107、全量离线 74 类 / 669 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261127-backend-input-collation-guards.md)
+
+
+## 同名重注册旧 JWT 越权漏洞修复：全链路 `userId` + `username` 双重归属校验（P1）（2026-11-27）
+
+修复高危 P1 跨用户越权缺陷：当管理员删除空账号后他人重新注册同名 `username` 时，原持有未过期 JWT 的旧账号（同 `username`、不同 `userId`）此前可绕过仅校验 `username == author` 的 6 处归属防线读写改删新用户资料。现为 `KnowledgeDetailVO` 补齐 `userId` 字段，并在 `KnowledgeServiceImpl`（`loadFromDb`/`readCache`/`updateKnowledge`）、`FileServiceImpl`（`verifyOwnership`/`deleteFile`）与 `OutlineIndexServiceImpl`（`verifyOwnership`）统一强制校验 `ownerId > 0 && ownerId.equals(knowledge.getUserId())` 且 `username.equals(author)`；同时 `readCache` 对升级前未携带 `userId` 的历史 Redis 缓存视为安全缓存未命中自动回源 DB 复核。新增离线单测 `OwnershipUserIdIsolationTest`（10 项）纳入 `scripts/test-offline.py` 白名单（72 → 73 类），TDD 原像 6/9 失败，修后聚焦 10 类 78/78、全量离线 73 类 / 662 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261127-ownership-userid-isolation.md)
+
+
+## 学习反馈组件同用户 Profile 回填误清状态竞态修复（2026-11-24）
+
+修复 `LearningFeedback.vue` 在 `userStore.id` 初始为 `null`（`/api/user/me` 尚在加载）时的竞态清态缺陷：原同步监听在 `ensureProfile()` 返回并把 `userStore.id` 从 `null` 填为同一用户 `props.record.userId` 时无条件调用 `clearForIdentityChange()`，导致已渲染反馈被清空、在途 `createLearningFeedback` / `generateSavedFeedback` / `toggleQuestioned` 响应被丢弃并重复拉取状态。现仅在 `record.id`/`record.userId`/`userStore.token`/`eligible` 均未变、`prevUserId == null && nextUserId === nextRecordUserId` 且 `isAuthContextCurrent(sessionContext)` 仍为真时跳过清态；跨用户回填（`null -> 2`）、非空用户变更（`1 -> null` / `1 -> 2`）或认证代次过期仍立即清空。扩展 `test-learning-feedback-reads.mjs` 新增 6 项正反向单测（TDD 原像 20/23 → 修后 23/23），独立复核及主控 9 项静态产物回归（含 3 组学习反馈/复习 Playwright 验收）全部通过。[方案与验收](docs/plans/20261124-learning-feedback-profile-race.md)
+
+
+## 知识与文件服务层 `UserContext`/`username`/空文件 NPE 防护补齐（2026-11-24）
+
+对齐 `KnowledgeServiceImpl.updateKnowledge` 与 `FileServiceImpl.verifyOwnership` 的空上下文防线，修复 7 处未捕获 `NullPointerException` 边界：`KnowledgeServiceImpl` 的 `loadFromDb`、`readCache`、`addKnowledge`（含 primitive `long` 未设 ID `<= 0`）、`deleteKnowledge`、`createNote` 统一在 `UserContext`/`username`/`userId` 缺失时抛出 `BusinessException("权限不足")`；`FileServiceImpl` 的 `uploadFile` 补齐 `file == null`（`"文件不能为空"`）与 `userId == null`（`"无权上传"`）拦截，`deleteFile` 补齐 `user.getUsername() == null`（`"无权删除该文件"`）拦截。新增离线单测 `KnowledgeAndFileUserContextGuardTest`（8 项）纳入 `scripts/test-offline.py` 白名单（71 → 72 类），TDD 原像 8 项全因 NPE 失败，修后聚焦 8 类 56/56、全量离线 72 类 / 652 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261124-knowledge-file-usercontext-guards.md)
+
+
+## 检索与问答控制器/服务层 Fail-Closed 鉴权及消除无隔离全局向量检索（P1）（2026-11-24）
+
+修复高危 P1 鉴权 Fail-Open 与跨用户检索风险：`RetrievalController.locate`、`ChatController` 全部 6 个入口（`reserveRun`/`cancelRun`/`chat`/`stream`/`history`/`clear`）与 `RetrievalServiceImpl.retrieveTopK` 统一在入口校验 `UserContext.getUserId() == null` 并立即抛出 `BusinessException("用户未登录")`，彻底移除 `RetrievalServiceImpl` 在 `userId == null` 时回退到无用户过滤 `vectorSearchService.search(...)` 的全局检索分支（杜绝跨用户文档泄露与共享 `"chat:null"` / `"rate:chat:null"` 键污染及配额绕过），同时补齐 `ChatController.chat`/`stream` 的 `dto == null` 防 NPE 拦截。新增离线单测 `ChatAndRetrievalAuthGuardTest`（9 项）纳入 `scripts/test-offline.py` 白名单（70 → 71 类）并对齐 4 个历史检索单测的认证上下文，TDD 原像 9 项全失败，修后聚焦 7 类 81/81、全量离线 71 类 / 644 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261124-retrieval-chat-auth-fail-closed.md)
+
+
+## 知识详情 VO 丢失 `category` 导致编辑清空分类的 P1 数据损坏修复（2026-11-24）
+
+修复高危 P1 数据损坏缺陷：`KnowledgeDetailVO` 缺少 `category` 字段且 `KnowledgeServiceImpl.loadFromDb` 未拷贝 `entity.getCategory()`，导致 `GET /api/knowledge/{id}` 从不返回分类、`Detail.vue` 分类标签永不显示，且每次在 `EditKnowledgeDialog.vue` 中保存修改都会把数据库原有 `knowledge.category` 静默清空为 `NULL`。现已为 `KnowledgeDetailVO` 补齐 `private String category;` 并在 `loadFromDb` 拷贝 `entity.getCategory()`（同时覆盖正常回源写缓存与 Redis 降级路径）。在 `KnowledgeAddValidationTest` 新增 3 项离线单测（含 Jackson JSON 序列化契约与详情→编辑保留分类往返验证），TDD 原像失败 2 项，修后聚焦 5 类 40/40、全量离线 70 类 / 633 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261124-knowledge-detail-category.md)
+
+
 ## 后端 Token 用量向量月费用统计与服务层边界护栏（2026-11-24）
 
 修复后端 Token 用量统计与记账 4 处真实缺陷：在 `TokenUsageMapper.xml` 的 `selectEmbeddingSummary` 补齐 `todayCost` 与 `monthCost` 聚合字段（与 `selectChatSummaryByUserId` 及前端 `TokenUsageStrip.vue` 对齐，消除向量化本月费用恒显示 `¥0.0000` 及漏计入本月总费用问题，同时保留共享/异步向量化场景下的全局 `embedding` 归属设计）；在 `TokenUsageServiceImpl.insert` 补齐上游负 token 拦截（单侧为负时钳制至 `0` 避免负成本与脏总数写入，保持 `TokenCostProperties` 契约不动）与 `Integer.MAX_VALUE` 饱和转换防负值溢出；在 `recordChat` 跳过 `userId == null` 避免写入无归属对话行；在 `summary` 补齐 `userId == null` 未登录拦截与 `trend == null` 默认空列表。新增离线单测 `TokenUsageServiceAndMapperTest`（11 项，含 MyBatis `XMLMapperBuilder` 离线 XML 校验）并纳入 `scripts/test-offline.py` 白名单（69 → 70 类），TDD 原像失败 6 项，修后聚焦 5 类 92/92、全量离线 70 类 / 630 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261124-token-usage-summary-guards.md)

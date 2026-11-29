@@ -2,6 +2,7 @@ package com.yansheng.aiknowledgebase.service.impl;
 
 import com.yansheng.aiknowledgebase.entity.FileEntity;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
+import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.mapper.OutlineMapper;
 import com.yansheng.aiknowledgebase.service.RerankService;
@@ -91,8 +92,11 @@ public class RetrievalServiceImpl implements RetrievalService {
 
     @Override
     public List<SearchResult> retrieveTopK(String queryText) {
-        // 缓存:同用户 + 同问题(归一化)直接命中,省去重复的 embedding/检索/重排开销
         Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        // 缓存:同用户 + 同问题(归一化)直接命中,省去重复的 embedding/检索/重排开销
         String cacheKey = resultCacheKey(userId, queryText);
         List<SearchResult> cached = readCache(cacheKey);
         if (cached != null && fillFileNames(cached, userId)) {
@@ -101,12 +105,10 @@ public class RetrievalServiceImpl implements RetrievalService {
         }
 
         // 1. 粗召回(向量检索,多召回一些留给重排)
-        //    多用户隔离:web 请求带用户上下文时,只在该用户拥有的文件范围内召回(防横向越权)
+        //    多用户隔离:仅在当前用户拥有的文件范围内召回(防横向越权)
         List<SearchResult> rawResults;
         try {
-            rawResults = (userId != null)
-                    ? vectorSearchService.searchForUser(queryText, topK * 3, userId)
-                    : vectorSearchService.search(queryText, topK * 3);
+            rawResults = vectorSearchService.searchForUser(queryText, topK * 3, userId);
         } catch (Exception e) {
             // 供应商故障降级:向量库不可用(额度过期/网络异常)时退化为 BM25 单路,问答不中断
             log.error("向量检索失败,降级为BM25单路: userId={}, error={}", userId, e.getMessage());

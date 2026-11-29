@@ -3,6 +3,7 @@ package com.yansheng.aiknowledgebase;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
+import com.yansheng.aiknowledgebase.entity.UserEntity;
 import com.yansheng.aiknowledgebase.service.VectorSearchService;
 import com.yansheng.aiknowledgebase.service.impl.FileSearchServiceImpl;
 import com.yansheng.aiknowledgebase.utils.UserContext;
@@ -58,9 +59,13 @@ class FileSearchRankingTest {
     }
 
     private JsonNode execute(List<SearchResult> searchResults) throws Exception {
+        UserEntity user = new UserEntity();
+        user.setId(7L);
+        user.setUsername("u7");
+        UserContext.set(user);
+
         VectorSearchService vectorSearchService = mock(VectorSearchService.class);
-        when(vectorSearchService.search("query", 5)).thenReturn(searchResults);
-        UserContext.remove();
+        when(vectorSearchService.searchForUser("query", 5, 7L)).thenReturn(searchResults);
 
         FileSearchServiceImpl service = new FileSearchServiceImpl(vectorSearchService, objectMapper);
         String json = service.execute(Map.of("query", "query"));

@@ -3,6 +3,7 @@ package com.yansheng.aiknowledgebase;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.entity.UserEntity;
+import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.VectorSearchService;
 import com.yansheng.aiknowledgebase.service.impl.FileSearchServiceImpl;
 import com.yansheng.aiknowledgebase.utils.UserContext;
@@ -91,15 +92,13 @@ class FileSearchServiceIsolationTest {
     }
 
     @Test
-    void shouldUseGlobalSearchWhenNoUserContext() {
-        // 未登录(评测/内部分析)场景:保持原全局检索路径
-        when(vectorSearchService.search(eq("全局查询"), anyInt()))
-                .thenReturn(List.of(new SearchResult(1L, 1L, "片段", 0.2)));
+    void shouldFailClosedWhenNoUserContext() {
+        UserContext.remove();
 
-        String result = fileSearchService.execute(params("全局查询"));
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> fileSearchService.execute(params("全局查询")));
 
-        verify(vectorSearchService).search(eq("全局查询"), anyInt());
-        verify(vectorSearchService, never()).searchForUser(anyString(), anyInt(), any());
-        assertTrue(result.contains("\"fileId\":1"));
+        assertEquals("用户未登录", ex.getMessage());
+        verifyNoInteractions(vectorSearchService);
     }
 }

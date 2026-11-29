@@ -74,6 +74,7 @@ class KnowledgeCacheLockRetryTest {
     private KnowledgeDetailVO voOf(String author) {
         KnowledgeDetailVO vo = new KnowledgeDetailVO();
         vo.setId(KB_ID);
+        vo.setUserId(userA.getUsername().equals(author) ? userA.getId() : userB.getId());
         vo.setTitle("t");
         vo.setContent("c");
         vo.setAuthor(author);
@@ -118,6 +119,7 @@ class KnowledgeCacheLockRetryTest {
     private KnowledgeEntity entityOf(String author) {
         KnowledgeEntity entity = new KnowledgeEntity();
         entity.setId(KB_ID);
+        entity.setUserId(userA.getUsername().equals(author) ? userA.getId() : userB.getId());
         entity.setTitle("t");
         entity.setContent("c");
         entity.setAuthor(author);

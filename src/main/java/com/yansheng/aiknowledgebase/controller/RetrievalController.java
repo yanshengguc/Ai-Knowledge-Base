@@ -3,7 +3,9 @@ package com.yansheng.aiknowledgebase.controller;
 import com.yansheng.aiknowledgebase.common.Result;
 import com.yansheng.aiknowledgebase.dto.RetrievalLocateDTO;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
+import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.RetrievalService;
+import com.yansheng.aiknowledgebase.utils.UserContext;
 import com.yansheng.aiknowledgebase.vo.ChunkHitVO;
 import jakarta.validation.Valid;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -34,6 +36,9 @@ public class RetrievalController {
 
     @PostMapping("/locate")
     public Result<List<ChunkHitVO>> locate(@Valid @RequestBody RetrievalLocateDTO dto) {
+        if (UserContext.getUserId() == null) {
+            throw new BusinessException("用户未登录");
+        }
         int topK = normalizeTopK(dto.getTopK());
         List<SearchResult> hits = retrievalService.retrieveTopK(dto.getQuery().trim());
         List<ChunkHitVO> vos = new ArrayList<>();

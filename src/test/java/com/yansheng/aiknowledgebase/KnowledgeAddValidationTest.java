@@ -1,5 +1,8 @@
 package com.yansheng.aiknowledgebase;
 
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import com.yansheng.aiknowledgebase.common.RedisKey;
 import com.yansheng.aiknowledgebase.dto.KnowledgeAddDTO;
 import com.yansheng.aiknowledgebase.dto.KnowledgeUpdateDTO;
@@ -15,15 +18,19 @@ import com.yansheng.aiknowledgebase.service.DocumentService;
 import com.yansheng.aiknowledgebase.service.VectorStoreService;
 import com.yansheng.aiknowledgebase.service.impl.KnowledgeServiceImpl;
 import com.yansheng.aiknowledgebase.utils.UserContext;
+import com.yansheng.aiknowledgebase.vo.KnowledgeDetailVO;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.ValueOperations;
 
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.*;
@@ -295,5 +302,124 @@ class KnowledgeAddValidationTest {
                 () -> knowledgeService.updateKnowledge(10L, dto));
         assertEquals("权限不足", ex.getMessage());
         verify(knowledgeMapper, never()).update(any());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void detailReadShouldIncludeCategoryInReturnedAndCachedVo() throws Exception {
+        UserEntity user = new UserEntity();
+        user.setId(1L);
+        user.setUsername("tester");
+        UserContext.set(user);
+
+        ValueOperations<String, Object> valueOps = mock(ValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.get(RedisKey.knowledge(10L))).thenReturn(null);
+        when(valueOps.setIfAbsent(eq("lock:" + RedisKey.knowledge(10L)), anyString(), anyLong(), any(TimeUnit.class)))
+                .thenReturn(true);
+
+        KnowledgeEntity entity = new KnowledgeEntity();
+        entity.setId(10L);
+        entity.setUserId(1L);
+        entity.setTitle("Java Note");
+        entity.setContent("Java Content");
+        entity.setCategory("Java");
+        entity.setAuthor("tester");
+        when(knowledgeMapper.selectById(10L)).thenReturn(entity);
+
+        KnowledgeDetailVO vo = knowledgeService.getKnowledgeById(10L);
+        assertEquals("Java", vo.getCategory());
+
+        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        JsonNode json = mapper.valueToTree(vo);
+        assertTrue(json.has("category") && "Java".equals(json.get("category").asText()),
+                "detail JSON must include category=Java");
+
+        ArgumentCaptor<Object> cachedCaptor = ArgumentCaptor.forClass(Object.class);
+        verify(valueOps).set(eq(RedisKey.knowledge(10L)), cachedCaptor.capture(), anyLong(), any(TimeUnit.class));
+        assertTrue(cachedCaptor.getValue() instanceof KnowledgeDetailVO);
+        assertEquals("Java", ((KnowledgeDetailVO) cachedCaptor.getValue()).getCategory());
+        JsonNode cachedJson = mapper.valueToTree(cachedCaptor.getValue());
+        assertTrue(cachedJson.has("category") && "Java".equals(cachedJson.get("category").asText()),
+                "cached KnowledgeDetailVO JSON must include category=Java");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void detailReadRedisDegradedShouldPreserveCategoryAndFeedUpdateWithoutWiping() throws Exception {
+        UserEntity user = new UserEntity();
+        user.setId(1L);
+        user.setUsername("tester");
+        UserContext.set(user);
+
+        ValueOperations<String, Object> valueOps = mock(ValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.get(RedisKey.knowledge(10L))).thenReturn(null);
+        when(valueOps.setIfAbsent(eq("lock:" + RedisKey.knowledge(10L)), anyString(), anyLong(), any(TimeUnit.class)))
+                .thenThrow(new RuntimeException("redis down"));
+
+        KnowledgeEntity entity = new KnowledgeEntity();
+        entity.setId(10L);
+        entity.setUserId(1L);
+        entity.setTitle("Backend Note");
+        entity.setContent("Backend Content");
+        entity.setCategory("Backend");
+        entity.setAuthor("tester");
+        when(knowledgeMapper.selectById(10L)).thenReturn(entity);
+        when(knowledgeMapper.update(any())).thenReturn(1);
+
+        KnowledgeDetailVO degradedVo = knowledgeService.getKnowledgeById(10L);
+        assertEquals("Backend", degradedVo.getCategory());
+
+        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        JsonNode json = mapper.valueToTree(degradedVo);
+        assertTrue(json.has("category") && "Backend".equals(json.get("category").asText()),
+                "degraded detail JSON must include category=Backend");
+
+        KnowledgeUpdateDTO dto = new KnowledgeUpdateDTO();
+        dto.setTitle("Updated Title");
+        dto.setContent("Updated Content");
+        String roundTrippedCategory = json.has("category") && !json.get("category").isNull()
+                ? json.get("category").asText()
+                : null;
+        dto.setCategory(roundTrippedCategory);
+
+        knowledgeService.updateKnowledge(10L, dto);
+
+        ArgumentCaptor<KnowledgeEntity> updatedCaptor = ArgumentCaptor.forClass(KnowledgeEntity.class);
+        verify(knowledgeMapper).update(updatedCaptor.capture());
+        assertEquals("Backend", updatedCaptor.getValue().getCategory());
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void detailReadShouldPreserveNullCategoryWhenUnset() throws Exception {
+        UserEntity user = new UserEntity();
+        user.setId(1L);
+        user.setUsername("tester");
+        UserContext.set(user);
+
+        ValueOperations<String, Object> valueOps = mock(ValueOperations.class);
+        when(redisTemplate.opsForValue()).thenReturn(valueOps);
+        when(valueOps.get(RedisKey.knowledge(10L))).thenReturn(null);
+        when(valueOps.setIfAbsent(eq("lock:" + RedisKey.knowledge(10L)), anyString(), anyLong(), any(TimeUnit.class)))
+                .thenReturn(true);
+
+        KnowledgeEntity entity = new KnowledgeEntity();
+        entity.setId(10L);
+        entity.setUserId(1L);
+        entity.setTitle("Uncategorized Note");
+        entity.setContent("Some Content");
+        entity.setCategory(null);
+        entity.setAuthor("tester");
+        when(knowledgeMapper.selectById(10L)).thenReturn(entity);
+
+        KnowledgeDetailVO nullCatVo = knowledgeService.getKnowledgeById(10L);
+        assertNull(nullCatVo.getCategory());
+
+        ObjectMapper mapper = new ObjectMapper().registerModule(new JavaTimeModule());
+        JsonNode json = mapper.valueToTree(nullCatVo);
+        assertTrue(json.get("category") == null || json.get("category").isNull(),
+                "unset category must serialize as null or be absent");
     }
 }

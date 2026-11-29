@@ -6,6 +6,7 @@ import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.FileSearchService;
 import com.yansheng.aiknowledgebase.service.VectorSearchService;
+import com.yansheng.aiknowledgebase.utils.UserContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
 
@@ -74,20 +75,27 @@ public class FileSearchServiceImpl implements FileSearchService {
     public String execute(Map<String, Object> params) {
         log.info(">>> file_search被调用,参数: {}", params);
 
+        if (params == null) {
+            throw new BusinessException("缺少参数query");
+        }
         Object rawQuery = params.get("query");
         if (rawQuery == null || rawQuery.toString().isBlank()) {
             throw new BusinessException("缺少参数query");
         }
         String query = rawQuery.toString().trim();
 
+        Long userId = UserContext.getUserId();
+        if (userId == null || userId <= 0) {
+            throw new BusinessException("用户未登录");
+        }
+
         List<SearchResult> results;
         try {
-            // 用户隔离(防横向越权):登录请求只在本人文件范围内召回,与 RetrievalServiceImpl 同口径;
-            // 未登录(评测/内部分析场景)才走全局检索
-            Long userId = com.yansheng.aiknowledgebase.utils.UserContext.getUserId();
-            results = (userId != null)
-                    ? vectorSearchService.searchForUser(query, TOP_K, userId)
-                    : vectorSearchService.search(query, TOP_K);
+            // 用户隔离(防横向越权):fail-closed,仅在已登录用户自身文件范围内召回
+            results = vectorSearchService.searchForUser(query, TOP_K, userId);
+            if (results == null) {
+                results = List.of();
+            }
         } catch (Exception e) {
             // 向量库不可用时优雅返回空结果:ReAct 循环据实回答"未检索到",不抛错中断
             log.error("file_search 向量检索失败,返回空结果: {}", e.getMessage());
@@ -97,6 +105,9 @@ public class FileSearchServiceImpl implements FileSearchService {
         // 按 fileId 去重(一个文件的多个chunk可能都命中),距离分数越小越相关
         Map<Long, SearchResult> bestByFile = new LinkedHashMap<>();
         for (SearchResult r : results) {
+            if (r == null) {
+                continue;
+            }
             Long fileId = r.getFileId();
             if (fileId == null) {
                 continue;

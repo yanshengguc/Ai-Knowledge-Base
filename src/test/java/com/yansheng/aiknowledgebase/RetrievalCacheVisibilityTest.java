@@ -198,8 +198,11 @@ class RetrievalCacheVisibilityTest {
     }
 
     @Test void anonymousRetrievalDoesNotCreateAnUninvalidatableSharedCache() {
-        UserContext.remove(); assertEquals("old", query()); source.set("new");
-        assertEquals("new", query()); assertTrue(redis.values.isEmpty());
+        UserContext.remove();
+        BusinessException ex = assertThrows(BusinessException.class, this::query);
+        assertEquals("用户未登录", ex.getMessage());
+        assertEquals(0, reads.get());
+        assertTrue(redis.values.isEmpty());
     }
 
     @Test void createNoteMakesNewSourceVisible() {

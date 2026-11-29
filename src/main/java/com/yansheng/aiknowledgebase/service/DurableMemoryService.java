@@ -155,8 +155,24 @@ public class DurableMemoryService {
                 persistence.list(userId, deleted, s, (long) (p - 1) * s).stream().map(DurableMemoryService::view).toList());
     }
 
+    private static boolean isValidMemoryId(String id) {
+        if (id == null || id.isBlank() || id.length() > 36) {
+            return false;
+        }
+        for (int i = 0; i < id.length(); i++) {
+            char c = id.charAt(i);
+            if (c < 0x20 || c > 0x7E) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     public MemoryRecordVO delete(Long userId, String id) {
         requireAvailable(userId);
+        if (!isValidMemoryId(id)) {
+            throw new BusinessException("记忆不存在或无权访问");
+        }
         persistence.delete(userId, id);
         process(id, userId, true, false, false);
         return view(persistence.current(id));

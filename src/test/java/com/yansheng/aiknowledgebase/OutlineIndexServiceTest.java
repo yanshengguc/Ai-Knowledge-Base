@@ -312,6 +312,7 @@ class OutlineIndexServiceTest {
     private KnowledgeEntity knowledge(Long id, String author) {
         KnowledgeEntity knowledge = new KnowledgeEntity();
         knowledge.setId(id);
+        knowledge.setUserId("me".equals(author) ? 1L : 2L);
         knowledge.setAuthor(author);
         return knowledge;
     }

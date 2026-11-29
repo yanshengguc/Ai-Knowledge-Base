@@ -56,6 +56,8 @@ public class OutlineIndexServiceImpl implements OutlineIndexService {
     private static final Pattern SPLITTER_HEADING = Pattern.compile("^#{1,6}\\s.*");
     private static final String HEADING_PATH_SEPARATOR = " / ";
     private static final int PREVIEW_LENGTH = 200;
+    private static final int MAX_TITLE_LENGTH = 500;
+    private static final int MAX_HEADING_PATH_LENGTH = 1000;
 
     private final OutlineMapper outlineMapper;
     private final ChunkMapper chunkMapper;
@@ -112,8 +114,10 @@ public class OutlineIndexServiceImpl implements OutlineIndexService {
             node.setFileId(fileId);
             node.setNodeIndex(i);
             node.setLevel(parsedNode.level());
-            node.setTitle(parsedNode.title());
-            node.setHeadingPath(String.join(HEADING_PATH_SEPARATOR, parsedNode.headingPath()));
+            node.setTitle(truncateToMaxChars(parsedNode.title(), MAX_TITLE_LENGTH));
+            node.setHeadingPath(truncateToMaxChars(
+                    String.join(HEADING_PATH_SEPARATOR, parsedNode.headingPath()),
+                    MAX_HEADING_PATH_LENGTH));
             node.setSourceStartOffset(parsedNode.sourceStartOffset());
             node.setSourceEndOffset(parsedNode.sourceEndOffset());
             node.setCreateTime(now);
@@ -387,14 +391,27 @@ public class OutlineIndexServiceImpl implements OutlineIndexService {
         return fileName != null && fileName.toLowerCase().endsWith(".md");
     }
 
+    private static String truncateToMaxChars(String value, int maxChars) {
+        if (value == null || value.length() <= maxChars) {
+            return value;
+        }
+        int end = maxChars;
+        if (end > 0 && Character.isHighSurrogate(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(0, end);
+    }
+
     /** 越权防护:口径必须与 FileServiceImpl.verifyOwnership 保持一致(knowledge.author == 当前登录用户名) */
     private void verifyOwnership(Long knowledgeId) {
         KnowledgeEntity knowledge = knowledgeMapper.selectById(knowledgeId);
         UserEntity user = UserContext.get();
+        Long ownerId = UserContext.getUserId();
         if (knowledge == null) {
             throw new BusinessException("知识不存在");
         }
-        if (user == null || user.getUsername() == null
+        if (user == null || ownerId == null || ownerId <= 0 || user.getUsername() == null
+                || !ownerId.equals(knowledge.getUserId())
                 || !user.getUsername().equals(knowledge.getAuthor())) {
             throw new BusinessException("权限不足");
         }

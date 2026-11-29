@@ -2,6 +2,7 @@ package com.yansheng.aiknowledgebase;
 
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.entity.UserEntity;
+import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.mapper.FileMapper;
 import com.yansheng.aiknowledgebase.mapper.OutlineMapper;
@@ -22,6 +23,7 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
@@ -197,23 +199,17 @@ class RetrievalServiceTreeBoostTest {
 
     @Test
     void boostEnabledButNoUserContextShouldNotQueryOutlineAndKeepBehavior() {
-        // 边界:开关开但无用户上下文(userId == null)→ 不做树查询/boost,行为同关闭(与 Sprint 8 基线一致)
+        // 边界:开关开但无用户上下文(userId == null)→ fail-closed 拒绝未登录检索,不触发树查询与向量检索
         setBoost(true);
-        // 不设置 UserContext → userId 为 null,走 search(query, ...) 非用户隔离路径
-        when(vectorSearchService.search(eq("树查询"), anyInt()))
-                .thenReturn(Arrays.asList(
-                        new SearchResult(1L, 1L, "内容A", 0.05),
-                        new SearchResult(2L, 2L, "内容B", 0.10),
-                        new SearchResult(3L, 3L, "内容C", 0.20)));
 
-        List<SearchResult> result = retrievalService.retrieveTopK("树查询");
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> retrievalService.retrieveTopK("树查询"));
+        assertEquals("用户未登录", ex.getMessage());
 
         verify(outlineMapper, never()).selectNodeIdsByUserKeywords(anyLong(), anyList(), anyInt());
         verify(outlineMapper, never()).selectChunkIdsByNodeIds(anyList());
-        assertEquals(3, result.size());
-        assertEquals(1L, result.get(0).getChunkId());
-        assertEquals(2L, result.get(1).getChunkId());
-        assertEquals(3L, result.get(2).getChunkId());
+        verify(vectorSearchService, never()).search(anyString(), anyInt());
+        verify(vectorSearchService, never()).searchForUser(anyString(), anyInt(), anyLong());
     }
 
     @Test

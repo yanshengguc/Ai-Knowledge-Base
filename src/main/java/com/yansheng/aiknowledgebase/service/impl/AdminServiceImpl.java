@@ -13,6 +13,7 @@ import com.yansheng.aiknowledgebase.vo.AdminUserVO;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.beans.factory.annotation.Autowired;
 import com.yansheng.aiknowledgebase.service.MemoryPersistence;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
@@ -130,6 +131,9 @@ public class AdminServiceImpl implements AdminService {
             throw new BusinessException("用户名不能为空");
         }
         username = username.trim();
+        if (username.length() > 50) {
+            throw new BusinessException("用户名长度不能超过50个字符");
+        }
 
         String password = dto.getPassword();
         if (password == null || password.isBlank()) {
@@ -147,7 +151,14 @@ public class AdminServiceImpl implements AdminService {
         }
 
         String nickname = dto.getNickname() == null || dto.getNickname().isBlank() ? null : dto.getNickname().trim();
-        adminMapper.insertUser(username, passwordEncoder.encode(password), nickname, role);
+        if (nickname != null && nickname.length() > 50) {
+            throw new BusinessException("昵称长度不能超过50个字符");
+        }
+        try {
+            adminMapper.insertUser(username, passwordEncoder.encode(password), nickname, role);
+        } catch (DuplicateKeyException e) {
+            throw new BusinessException("用户已经存在");
+        }
     }
 
     @Override

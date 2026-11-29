@@ -9,7 +9,9 @@ import java.time.LocalDateTime;
 @Getter
 public class KnowledgeDetailVO {
     private Long id;
+    private Long userId;
     private String title;
+    private String category;
     private String content;
     private String author;
     private String nickname;

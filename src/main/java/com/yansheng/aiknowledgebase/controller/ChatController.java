@@ -50,26 +50,35 @@ public class ChatController {
         this.runs = runs;
     }
 
+    private Long requireUserId() {
+        Long userId = UserContext.getUserId();
+        if (userId == null) {
+            throw new BusinessException("用户未登录");
+        }
+        return userId;
+    }
+
     /** Reserve before opening SSE so stopping during connection setup cannot race registration. */
     @PostMapping("/runs")
     public Result<Map<String, String>> reserveRun() {
-        Long userId = UserContext.getUserId();
+        Long userId = requireUserId();
         rateLimitService.check(userId, "chat-runs", MAX_PER_MINUTE);
         return Result.success(Map.of("runId", runs.reserve(userId).id()));
     }
 
     @PostMapping("/runs/{runId}/cancel")
     public Result<Map<String, String>> cancelRun(@PathVariable String runId) {
-        return Result.success(Map.of("status", runs.cancel(UserContext.getUserId(), runId)));
+        Long userId = requireUserId();
+        return Result.success(Map.of("status", runs.cancel(userId, runId)));
     }
 
     /** 多轮对话:结合会话历史 + 知识库检索回答(需登录,会话按用户隔离) */
     @PostMapping
     public Result<ChatResponse> chat(@RequestBody ChatDTO dto) {
-        Long userId = UserContext.getUserId();
+        Long userId = requireUserId();
 
         // 输入校验:消息非空 + 长度上限
-        String message = dto.getMessage();
+        String message = dto == null ? null : dto.getMessage();
         if (message == null || message.isBlank()) {
             throw new BusinessException("消息不能为空");
         }
@@ -90,10 +99,10 @@ public class ChatController {
     /** 流式多轮对话(SSE 打字机效果):token 事件 + refs 事件(引用来源) */
     @PostMapping("/stream")
     public SseEmitter stream(@RequestBody ChatDTO dto) {
-        Long userId = UserContext.getUserId();
+        Long userId = requireUserId();
 
         // 输入校验(与 chat 相同)
-        String message = dto.getMessage();
+        String message = dto == null ? null : dto.getMessage();
         if (message == null || message.isBlank()) {
             throw new BusinessException("消息不能为空");
         }
@@ -181,14 +190,14 @@ public class ChatController {
     /** 读取会话历史(前端刷新后恢复多轮上下文) */
     @GetMapping("/history")
     public Result<java.util.List<java.util.Map<String, String>>> history() {
-        Long userId = UserContext.getUserId();
+        Long userId = requireUserId();
         return Result.success(chatService.history(userId));
     }
 
     /** 清空当前用户的会话历史 */
     @PostMapping("/clear")
     public Result<Void> clear() {
-        Long userId = UserContext.getUserId();
+        Long userId = requireUserId();
         runs.clear(userId, () -> chatService.clear(userId));
         return Result.success();
     }

@@ -75,11 +75,23 @@ public class KnowledgeStatsTool implements Tool {
         log.info(">>> knowledge_stats被调用");
 
         Long userId = UserContext.getUserId();
+        if (userId == null || userId <= 0) {
+            throw new BusinessException("用户未登录");
+        }
         // 一条 SQL 聚合统计,替代 selectByUserId + N+1 查询
         Map<String, Object> counts = knowledgeMapper.selectStatsByUserId(userId);
+        if (counts == null) {
+            counts = Map.of();
+        }
         List<Map<String, Object>> statusRows = fileMapper.selectStatusSummaryByUserId(userId);
+        if (statusRows == null) {
+            statusRows = List.of();
+        }
         Map<String, Integer> statusSummary = new LinkedHashMap<>();
         for (Map<String, Object> row : statusRows) {
+            if (row == null) {
+                continue;
+            }
             Object status = row.get("status");
             Object count = row.get("count");
             statusSummary.put(String.valueOf(status),

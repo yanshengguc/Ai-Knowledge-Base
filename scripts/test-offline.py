@@ -21,13 +21,14 @@ ROOT = Path(__file__).resolve().parents[1]
 EXCLUDED_GROUPS = "integration,e2e,maintenance"
 # Reviewed through 2026-10-08: local fixtures/Mockito/standalone MVC, no full Boot context.
 OFFLINE_TESTS = (
-    "AdminServiceTest", "AdminUserPaginationTest", "FileAccessControlTest",
-    "AgentCancellationTest", "ChatCancellationTest", "ChatRunControllerTest", "ChatRunRegistryTest",
+    "AdminServiceTest", "AdminUserPaginationTest", "BackendInputBoundaryAndConcurrencyTest", "FileAccessControlTest",
+    "AgentCancellationTest", "ChatAndRetrievalAuthGuardTest", "ChatCancellationTest", "ChatRunControllerTest", "ChatRunRegistryTest",
     "ChunkServiceSaveTest",
     "FileContentTest", "FileDeleteGuardTest", "FileSearchRankingTest", "FileSearchServiceIsolationTest",
     "FileServiceImplTest", "FileUploadBoundaryTest", "DocumentNoteOutlineTest", "GraphServiceTest",
     "IndexingPostVerifyTest", "IndexingReindexTest", "IndexingCompletionStateTest", "ExternalCleanupRetryTest", "FileIndexRecoveryTest", "FileIndexRetryServiceTest", "FileIndexRetryControllerTest", "FileOperationClaimTest", "JwtUtilTest",
     "JwtWhitelistNormalizationTest", "KnowledgeAddValidationTest",
+    "KnowledgeAndFileUserContextGuardTest",
     "KnowledgeCacheLockRetryTest", "KnowledgeCategoriesTest",
     "KnowledgeDeleteCascadeTest", "KnowledgeDtoValidationContractTest",
     "LearningRecordControllerTest", "LearningRecordServiceTest",
@@ -37,12 +38,12 @@ OFFLINE_TESTS = (
     "LearningFeedbackHistoryServiceTest", "LearningFeedbackHistoryControllerTest",
     "LearningSelfCheckControllerTest", "LearningSelfCheckServiceTest",
     "ListPaginationTest", "LongTermMemoryServiceImplTest", "DurableMemoryServiceTest", "MemoryControllerTest",
-    "MarkdownOutlineParserTest", "OutlineIndexServiceTest", "OutlineRebuildSafetyTest", "ParserFactoryTest",
+    "MarkdownOutlineParserTest", "OutlineIndexServiceTest", "OutlineRebuildSafetyTest", "OwnershipUserIdIsolationTest", "ParserFactoryTest",
     "PdfParserTest", "PromptServiceImplTest", "RateLimitServiceTest",
     "RerankScoreFilterTest", "RetrievalLocateContractTest", "RetrievalServiceImplTest", "RetrievalCacheVisibilityTest",
     "RetrievalServiceTreeBoostTest", "SimpleTextSplitterTest",
-    "StructureAwareSplitterTest", "TokenCostCalculationTest", "TokenUsageServiceAndMapperTest", "ToolRegistryImplTest",
-    "ToolTraceSummarizerTest", "UserServiceLoginValidationTest", "VectorInitializationTest", "VectorRetrievalDegradationTest", "VectorStoreDeleteRetryTest",
+    "StructureAwareSplitterTest", "TokenCostCalculationTest", "TokenUsageServiceAndMapperTest", "ToolAuthLockoutAndReadGuardTest", "ToolRegistryImplTest",
+    "ToolTraceSummarizerTest", "UploadGenerationAndOutlineGuardTest", "UserServiceLoginValidationTest", "VectorInitializationTest", "VectorRetrievalDegradationTest", "VectorStoreDeleteRetryTest",
 )
 
 

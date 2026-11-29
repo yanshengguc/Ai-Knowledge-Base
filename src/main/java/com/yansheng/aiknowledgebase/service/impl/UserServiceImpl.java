@@ -8,10 +8,12 @@ import com.yansheng.aiknowledgebase.mapper.UserMapper;
 import com.yansheng.aiknowledgebase.service.UserService;
 import com.yansheng.aiknowledgebase.utils.JwtUtil;
 import com.yansheng.aiknowledgebase.vo.UserVO;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.stereotype.Service;
 
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 @Service
@@ -49,18 +51,29 @@ userVO.setUsername(userEntity.getUsername());
         if (dto == null || dto.getUsername() == null || dto.getUsername().isBlank()) {
             throw new BusinessException("用户名不能为空");
         }
+        String username = dto.getUsername().trim();
+        if (username.length() > 50) {
+            throw new BusinessException("用户名长度不能超过50个字符");
+        }
+        if (dto.getNickname() != null && dto.getNickname().length() > 50) {
+            throw new BusinessException("昵称长度不能超过50个字符");
+        }
         if (dto.getPassword() == null || dto.getPassword().isBlank()) {
             throw new BusinessException("密码不能为空");
         }
-        UserEntity userEntity=userMapper.getUserByName(dto.getUsername());
+        UserEntity userEntity=userMapper.getUserByName(username);
 if(userEntity!=null){
     throw new BusinessException("用户已经存在");
 }
 UserEntity  user=new UserEntity();
-user.setUsername(dto.getUsername());
+user.setUsername(username);
 user.setPassword(passwordEncoder.encode(dto.getPassword()));  // BCrypt 哈希后入库
 user.setNickname(dto.getNickname());
-userMapper.insert(user);
+try {
+    userMapper.insert(user);
+} catch (DuplicateKeyException e) {
+    throw new BusinessException("用户已经存在");
+}
 
     }
 
@@ -69,14 +82,15 @@ userMapper.insert(user);
         if (dto == null || dto.getUsername() == null || dto.getUsername().isBlank()) {
             throw new BusinessException("用户名或密码错误");
         }
-        // 登录防刷:同一用户名失败 5 次,锁定 10 分钟(Redis 计数)
-        String failKey = "login:fail:" + dto.getUsername();
+        String username = dto.getUsername().trim();
+        // 登录防刷:同一用户名(忽略大小写与首尾空白)失败 5 次,锁定 10 分钟(Redis 计数)
+        String failKey = "login:fail:" + username.toLowerCase(Locale.ROOT);
         Object failCount = redisTemplate.opsForValue().get(failKey);
         if (failCount != null && ((Number) failCount).intValue() >= MAX_LOGIN_FAIL) {
             throw new BusinessException("尝试次数过多,请" + LOCK_MINUTES + "分钟后再试");
         }
 
-        UserEntity userEntity = userMapper.getUserByName(dto.getUsername());
+        UserEntity userEntity = userMapper.getUserByName(username);
         if (userEntity == null || dto.getPassword() == null
                 || !passwordEncoder.matches(dto.getPassword(), userEntity.getPassword())) {
             // 统一错误信息,避免"用户不存在/密码错误"差异被用于枚举有效用户名

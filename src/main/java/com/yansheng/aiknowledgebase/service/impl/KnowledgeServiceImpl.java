@@ -83,10 +83,22 @@ public class KnowledgeServiceImpl implements KnowledgeService {
 
 
 
+    private Long requireUserId() {
+        Long userId = UserContext.getUserId();
+        if (userId == null || userId <= 0) {
+            throw new BusinessException("权限不足");
+        }
+        return userId;
+    }
+
     @Override
     public List<KnowledgeVO> getKnowledgeList() {
+        Long userId = requireUserId();
         // 只返回当前用户自己的知识(修复越权:此前 selectAll 返回全部用户的知识)
-        List<KnowledgeEntity> knowledgeList = knowledgeMapper.selectByUserId(UserContext.getUserId());
+        List<KnowledgeEntity> knowledgeList = knowledgeMapper.selectByUserId(userId);
+        if (knowledgeList == null || knowledgeList.isEmpty()) {
+            return List.of();
+        }
         List<KnowledgeVO> result = new ArrayList<>();
         for (KnowledgeEntity knowledgeEntity : knowledgeList) {
             result.add(toVO(knowledgeEntity));
@@ -100,20 +112,23 @@ public class KnowledgeServiceImpl implements KnowledgeService {
      */
     @Override
     public KnowledgePageVO getKnowledgePage(int page, int size, String keyword, String category) {
+        Long userId = requireUserId();
         int safePage = Math.max(page, 1);
         int safeSize = size <= 0 ? DEFAULT_PAGE_SIZE : Math.min(size, MAX_PAGE_SIZE);
         String safeKeyword = keyword == null || keyword.isBlank() ? null : keyword.trim();
         String safeCategory = category == null || category.isBlank() ? null : category.trim();
-        Long userId = UserContext.getUserId();
 
         KnowledgePageVO pageVO = new KnowledgePageVO();
         pageVO.setPage(safePage);
         pageVO.setSize(safeSize);
         pageVO.setTotal(knowledgeMapper.countPageByUserId(userId, safeKeyword, safeCategory));
         List<KnowledgeVO> list = new ArrayList<>();
-        for (KnowledgeEntity entity : knowledgeMapper.selectPageByUserId(userId, safeKeyword, safeCategory,
-                safeSize, (long) (safePage - 1) * safeSize)) {
-            list.add(toVO(entity));
+        List<KnowledgeEntity> entities = knowledgeMapper.selectPageByUserId(userId, safeKeyword, safeCategory,
+                safeSize, (long) (safePage - 1) * safeSize);
+        if (entities != null) {
+            for (KnowledgeEntity entity : entities) {
+                list.add(toVO(entity));
+            }
         }
         pageVO.setList(list);
         return pageVO;
@@ -122,7 +137,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     /** B-130 分类下拉候选:当前用户去重非空分类(无分类时返回空列表,前端降级为无选项) */
     @Override
     public List<String> getCategories() {
-        Long userId = UserContext.getUserId();
+        Long userId = requireUserId();
         List<String> categories = knowledgeMapper.selectDistinctCategoriesByUserId(userId);
         return categories == null ? List.of() : categories;
     }
@@ -245,13 +260,19 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         }
         KnowledgeDetailVO vo = new KnowledgeDetailVO();
         vo.setId(entity.getId());
+        vo.setUserId(entity.getUserId());
         vo.setTitle(entity.getTitle());
+        vo.setCategory(entity.getCategory());
         vo.setContent(entity.getContent());
         vo.setAuthor(entity.getAuthor());
         vo.setCreateTime(entity.getCreateTime());
         vo.setUpdateTime(entity.getUpdateTime());
-        // 归属校验(修复越权)
-        if (!UserContext.get().getUsername().equals(vo.getAuthor())) {
+        // 归属校验(修复越权:同时校验真实 userId 与用户名,防同用户名删号重建后的旧 JWT 越权)
+        UserEntity userEntity = UserContext.get();
+        Long ownerId = UserContext.getUserId();
+        if (userEntity == null || ownerId == null || ownerId <= 0 || userEntity.getUsername() == null
+                || !ownerId.equals(entity.getUserId())
+                || !userEntity.getUsername().equals(vo.getAuthor())) {
             throw new BusinessException("权限不足");
         }
         return vo;
@@ -276,10 +297,19 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         if (obj == null) {
             return null;
         }
-        // 归属校验(修复越权:知道 id 即可查看任意知识)
+        // 归属校验(修复越权:知道 id 即可查看任意知识;同时校验真实 userId 与用户名)
         KnowledgeDetailVO cachedVO = (KnowledgeDetailVO) obj;
         UserEntity userEntity = UserContext.get();
-        if (!userEntity.getUsername().equals(cachedVO.getAuthor())) {
+        Long ownerId = UserContext.getUserId();
+        if (userEntity == null || ownerId == null || ownerId <= 0 || userEntity.getUsername() == null) {
+            throw new BusinessException("权限不足");
+        }
+        // 兼容升级前未携带 userId 的历史缓存:回源查库并按真实 user_id 校验
+        if (cachedVO.getUserId() == null) {
+            return null;
+        }
+        if (!ownerId.equals(cachedVO.getUserId())
+                || !userEntity.getUsername().equals(cachedVO.getAuthor())) {
             throw new BusinessException("权限不足");
         }
         return cachedVO;
@@ -298,8 +328,12 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         if (title.isEmpty()) {
             throw new BusinessException("标题不能为空");
         }
-        KnowledgeEntity knowledgeEntity = new KnowledgeEntity();
         UserEntity userEntity = UserContext.get();
+        Long userId = UserContext.getUserId();
+        if (userEntity == null || userId == null || userId <= 0 || userEntity.getUsername() == null) {
+            throw new BusinessException("权限不足");
+        }
+        KnowledgeEntity knowledgeEntity = new KnowledgeEntity();
         knowledgeEntity.setTitle(title);
         knowledgeEntity.setCategory(dto.getCategory());
         knowledgeEntity.setAuthor(userEntity.getUsername());
@@ -307,7 +341,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         LocalDateTime now = LocalDateTime.now();
         knowledgeEntity.setCreateTime(now);
         knowledgeEntity.setUpdateTime(now);
-        knowledgeEntity.setUserId(UserContext.getUserId());
+        knowledgeEntity.setUserId(userId);
         knowledgeMapper.insert(knowledgeEntity);
 
     }
@@ -328,9 +362,11 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         KnowledgeEntity knowledgeEntity = knowledgeMapper.selectById(id);
 
         UserEntity userEntity = UserContext.get();
+        Long ownerId = UserContext.getUserId();
         if (knowledgeEntity == null) {
             throw new BusinessException("不存在");
-        } else if (userEntity == null || userEntity.getUsername() == null
+        } else if (userEntity == null || ownerId == null || ownerId <= 0 || userEntity.getUsername() == null
+                || !ownerId.equals(knowledgeEntity.getUserId())
                 || !userEntity.getUsername().equals(knowledgeEntity.getAuthor())) {
             throw new BusinessException("权限不足");
         } else {
@@ -359,7 +395,8 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         Long ownerId = UserContext.getUserId();
         if(knowledgeEntity ==null){
             throw new BusinessException("不存在");
-        }else if (ownerId == null || !ownerId.equals(knowledgeEntity.getUserId())
+        }else if (ownerId == null || userEntity == null || userEntity.getUsername() == null
+                || !ownerId.equals(knowledgeEntity.getUserId())
                 || !userEntity.getUsername().equals(knowledgeEntity.getAuthor())){
             throw new BusinessException("权限不足");
         }
@@ -417,12 +454,16 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         if (noteTitle.isEmpty()) {
             throw new BusinessException("笔记标题不能为空");
         }
+        String normalizedSource = (source == null || source.isBlank()) ? "manual" : source.trim();
+        if (normalizedSource.length() > 233) {
+            throw new BusinessException("笔记来源长度不能超过 233 个字符");
+        }
         Long userId = UserContext.getUserId();
         KnowledgeEntity knowledge = knowledgeMapper.selectById(knowledgeId);
         if (knowledge == null) {
             throw new BusinessException("不存在");
         }
-        if (!userId.equals(knowledge.getUserId())) {
+        if (userId == null || !userId.equals(knowledge.getUserId())) {
             throw new BusinessException("权限不足");
         }
 
@@ -432,7 +473,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         note.setFileName(noteTitle);
         // 来源编码进 fileType:普通笔记 text/markdown;AI 对话保存 text/markdown;source=ai-chat
         // (前端列表据此显示 AI 徽标;不额外加列,避免动表结构)
-        note.setFileType("text/markdown;source=" + (source == null || source.isBlank() ? "manual" : source.trim()));
+        note.setFileType("text/markdown;source=" + normalizedSource);
         note.setFileSize((long) content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length);
         note.setFileUrl(null); // 笔记无 OSS 对象
         note.setStatus(FileStatus.PROCESSING.name());
@@ -487,8 +528,11 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     @Override
     public String exportMarkdown() {
         // 数据主权:导出当前用户全部知识 + 文件/笔记清单
-        Long userId = UserContext.getUserId();
+        Long userId = requireUserId();
         List<KnowledgeEntity> knowledges = knowledgeMapper.selectByUserId(userId);
+        if (knowledges == null) {
+            knowledges = List.of();
+        }
         StringBuilder sb = new StringBuilder();
         sb.append("# 知识库导出\n\n");
         sb.append("- 导出时间: ").append(LocalDateTime.now()).append("\n");

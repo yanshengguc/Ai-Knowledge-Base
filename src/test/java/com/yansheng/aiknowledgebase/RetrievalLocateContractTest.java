@@ -2,8 +2,11 @@ package com.yansheng.aiknowledgebase;
 
 import com.yansheng.aiknowledgebase.controller.RetrievalController;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
+import com.yansheng.aiknowledgebase.entity.UserEntity;
 import com.yansheng.aiknowledgebase.handler.GlobalExceptionHandler;
 import com.yansheng.aiknowledgebase.service.RetrievalService;
+import com.yansheng.aiknowledgebase.utils.UserContext;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.http.MediaType;
@@ -35,10 +38,19 @@ class RetrievalLocateContractTest {
 
     @BeforeEach
     void setUp() {
+        UserEntity user = new UserEntity();
+        user.setId(1L);
+        user.setUsername("locator");
+        UserContext.set(user);
         retrievalService = mock(RetrievalService.class);
         mvc = MockMvcBuilders.standaloneSetup(new RetrievalController(retrievalService))
                 .setControllerAdvice(new GlobalExceptionHandler())
                 .build();
+    }
+
+    @AfterEach
+    void tearDown() {
+        UserContext.remove();
     }
 
     private static SearchResult hit(Long fileId, Long chunkId, String content, Double score, String fileName, Integer chunkIndex) {
@@ -106,6 +118,21 @@ class RetrievalLocateContractTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.code").value(500))
                 .andExpect(jsonPath("$.message").value("查询文本不能为空"));
+
+        verify(retrievalService, never()).retrieveTopK(any());
+    }
+
+    /** 未登录请求:在 Controller 入口即被拦截,不触达检索 */
+    @Test
+    void unauthenticatedLocateRejectedBeforeRetrieval() throws Exception {
+        UserContext.remove();
+
+        mvc.perform(post("/api/retrieval/locate")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"query\":\"alpha-text\"}"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(500))
+                .andExpect(jsonPath("$.message").value("用户未登录"));
 
         verify(retrievalService, never()).retrieveTopK(any());
     }

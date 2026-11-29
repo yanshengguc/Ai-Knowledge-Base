@@ -58,8 +58,10 @@ public class GenerationServiceImpl implements GenerationService {
         Usage[] captured = new Usage[1];
         return openAiChatModel.stream(fullPrompt)
                 .map(response -> {
-                    Usage usage = response.getMetadata().getUsage();
-                    if (usage != null && usage.getTotalTokens() != null && usage.getTotalTokens() > 0) {
+                    Usage usage = response.getMetadata() != null ? response.getMetadata().getUsage() : null;
+                    if (usage != null && ((usage.getTotalTokens() != null && usage.getTotalTokens() > 0)
+                            || usage.getPromptTokens() != null
+                            || usage.getCompletionTokens() != null)) {
                         captured[0] = usage;
                     }
                     var result = response.getResult();
@@ -69,12 +71,7 @@ public class GenerationServiceImpl implements GenerationService {
                     return result.getOutput().getText();
                 })
                 .filter(text -> !text.isEmpty())
-                .doOnComplete(() -> {
-                    if (onUsage != null && captured[0] != null) {
-                        onUsage.accept(captured[0].getPromptTokens().longValue(),
-                                captured[0].getCompletionTokens().longValue());
-                    }
-                });
+                .doOnComplete(() -> reportUsage(captured[0], onUsage));
     }
 
     @Override
@@ -94,11 +91,8 @@ public class GenerationServiceImpl implements GenerationService {
                         new UserMessage(prompt)
                 ));
                 ChatResponse response = openAiChatModel.call(fullPrompt);
-                if (onUsage != null && response.getMetadata() != null) {
-                    Usage usage = response.getMetadata().getUsage();
-                    if (usage != null && usage.getPromptTokens() != null) {
-                        onUsage.accept(usage.getPromptTokens().longValue(), usage.getCompletionTokens().longValue());
-                    }
+                if (response != null && response.getMetadata() != null) {
+                    reportUsage(response.getMetadata().getUsage(), onUsage);
                 }
                 return response.getResult().getOutput().getText();
             }, MAX_RETRIES);
@@ -107,5 +101,20 @@ public class GenerationServiceImpl implements GenerationService {
         } catch (Exception e) {
             throw new RuntimeException("调用DeepSeek生成回答失败", e);
         }
+    }
+
+    private void reportUsage(Usage usage, BiConsumer<Long, Long> onUsage) {
+        if (onUsage == null || usage == null) {
+            return;
+        }
+        Integer promptTokens = usage.getPromptTokens();
+        Integer completionTokens = usage.getCompletionTokens();
+        if (promptTokens == null && completionTokens == null) {
+            return;
+        }
+        onUsage.accept(
+                promptTokens == null ? 0L : promptTokens.longValue(),
+                completionTokens == null ? 0L : completionTokens.longValue()
+        );
     }
 }

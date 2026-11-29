@@ -3,6 +3,7 @@ package com.yansheng.aiknowledgebase;
 
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.entity.UserEntity;
+import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.mapper.FileMapper;
 import com.yansheng.aiknowledgebase.mapper.OutlineMapper;
@@ -59,6 +60,10 @@ class RetrievalServiceImplTest {
 
     @Test
     void shouldFilterOutResultsAboveThreshold() {
+        UserEntity user = new UserEntity();
+        user.setId(7L);
+        user.setUsername("u7");
+        UserContext.set(user);
         // 构造 5 条候选:score 有高有低。mock 顺序模拟 DashVector 真实行为(按距离升序返回)——
         // 兜底排序不整体重排(混合池两路 score 语义相反),顺序依赖上游有序性
         List<SearchResult> mockResults = Arrays.asList(
@@ -70,7 +75,7 @@ class RetrievalServiceImplTest {
         );
 
         when(valueOperations.get(anyString())).thenReturn(null); // 缓存未命中
-        when(vectorSearchService.search(eq("测试查询"), anyInt())).thenReturn(mockResults);
+        when(vectorSearchService.searchForUser(eq("测试查询"), anyInt(), eq(7L))).thenReturn(mockResults);
 
         List<SearchResult> result = retrievalService.retrieveTopK("测试查询");
 
@@ -83,6 +88,10 @@ class RetrievalServiceImplTest {
 
     @Test
     void shouldReturnFewerThanTopKWhenNotEnoughRelevantResults() {
+        UserEntity user = new UserEntity();
+        user.setId(7L);
+        user.setUsername("u7");
+        UserContext.set(user);
         // 只有 1 条低于阈值，验证"宁缺毋滥"逻辑：不会硬凑够 topK=3
         List<SearchResult> mockResults = Arrays.asList(
                 new SearchResult(1L, 1L, "内容A", 0.10),
@@ -91,7 +100,7 @@ class RetrievalServiceImplTest {
         );
 
         when(valueOperations.get(anyString())).thenReturn(null); // 缓存未命中
-        when(vectorSearchService.search(eq("怪问题"), anyInt())).thenReturn(mockResults);
+        when(vectorSearchService.searchForUser(eq("怪问题"), anyInt(), eq(7L))).thenReturn(mockResults);
 
         List<SearchResult> result = retrievalService.retrieveTopK("怪问题");
 
@@ -101,6 +110,10 @@ class RetrievalServiceImplTest {
 
     @Test
     void shouldFillFileNamesForReferences() {
+        UserEntity user = new UserEntity();
+        user.setId(7L);
+        user.setUsername("u7");
+        UserContext.set(user);
         // 引用面板展示出处:检索出口统一填充 fileName;同 fileId 只查一次
         List<SearchResult> mockResults = Arrays.asList(
                 new SearchResult(1L, 1L, "内容A", 0.10),
@@ -115,7 +128,7 @@ class RetrievalServiceImplTest {
         f2.setFileName("Java基础.pdf");
 
         when(valueOperations.get(anyString())).thenReturn(null);
-        when(vectorSearchService.search(eq("测试"), anyInt())).thenReturn(mockResults);
+        when(vectorSearchService.searchForUser(eq("测试"), anyInt(), eq(7L))).thenReturn(mockResults);
         when(fileMapper.selectById(1L)).thenReturn(f1);
         when(fileMapper.selectById(2L)).thenReturn(f2);
 
@@ -126,6 +139,15 @@ class RetrievalServiceImplTest {
         assertEquals("RAG笔记.md", result.get(1).getFileName()); // 同文件复用一次查询
         assertEquals("Java基础.pdf", result.get(2).getFileName());
         verify(fileMapper, times(1)).selectById(1L);
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedRetrieveWithoutGlobalVectorSearch() {
+        UserContext.remove();
+        BusinessException ex = assertThrows(BusinessException.class,
+                () -> retrievalService.retrieveTopK("测试查询"));
+        assertEquals("用户未登录", ex.getMessage());
+        verify(vectorSearchService, never()).search(anyString(), anyInt());
     }
 
     @Test

@@ -72,6 +72,7 @@ class FileContentTest {
     private KnowledgeEntity knowledge(String author) {
         KnowledgeEntity k = new KnowledgeEntity();
         k.setId(10L);
+        k.setUserId("ys".equals(author) ? 1L : 2L);
         k.setAuthor(author);
         return k;
     }

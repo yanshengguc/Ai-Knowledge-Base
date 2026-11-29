@@ -29,9 +29,11 @@ class OutlineRebuildSafetyTest {
     @BeforeEach
     void ownerAndOriginal() {
         UserEntity owner = new UserEntity();
+        owner.setId(1L);
         owner.setUsername("owner");
         UserContext.set(owner);
         KnowledgeEntity entry = new KnowledgeEntity();
+        entry.setUserId(1L);
         entry.setAuthor("owner");
         when(knowledge.selectById(3L)).thenReturn(entry);
         file = new FileEntity();
@@ -106,7 +108,7 @@ class OutlineRebuildSafetyTest {
 
     @Test
     void nonOwnerIsRejectedBeforeAnyOriginalOrNavigationAccess() {
-        UserEntity stranger = new UserEntity(); stranger.setUsername("stranger"); UserContext.set(stranger);
+        UserEntity stranger = new UserEntity(); stranger.setId(2L); stranger.setUsername("stranger"); UserContext.set(stranger);
 
         assertThrows(BusinessException.class, () -> service.rebuild(7L));
 

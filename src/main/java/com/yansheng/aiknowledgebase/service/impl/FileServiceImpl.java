@@ -42,6 +42,9 @@ public class FileServiceImpl implements FileService {
     /** B-104 分页护栏:与管理端 admin/users 口径一致(默认 10 / 上限 50) */
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final int MAX_PAGE_SIZE = 50;
+    private static final int MAX_FILE_NAME_LENGTH = 255;
+    private static final int MAX_FILE_TYPE_LENGTH = 255;
+    private static final int MAX_FILE_URL_LENGTH = 500;
 
     private final DocumentService documentService;
     private final OssService ossService;
@@ -173,10 +176,12 @@ public class FileServiceImpl implements FileService {
     private void verifyOwnership(Long knowledgeId) {
         KnowledgeEntity knowledge = knowledgeMapper.selectById(knowledgeId);
         com.yansheng.aiknowledgebase.entity.UserEntity user = UserContext.get();
+        Long ownerId = UserContext.getUserId();
         if (knowledge == null) {
             throw new BusinessException("知识不存在");
         }
-        if (user == null || user.getUsername() == null
+        if (user == null || ownerId == null || ownerId <= 0 || user.getUsername() == null
+                || !ownerId.equals(knowledge.getUserId())
                 || !user.getUsername().equals(knowledge.getAuthor())) {
             throw new BusinessException("权限不足");
         }
@@ -236,7 +241,7 @@ public class FileServiceImpl implements FileService {
     ) {
 
         Long userId = UserContext.getUserId();
-if (file.isEmpty()) {
+if (file == null || file.isEmpty()) {
     throw new BusinessException("文件不能为空");
 }
 long maxSize = 20*1024*1024;
@@ -250,6 +255,13 @@ if (originalName == null
              || originalName.toLowerCase().endsWith(".docx")
              || originalName.toLowerCase().endsWith(".md"))) {
     throw new BusinessException("仅支持 pdf/docx/md 格式文件");
+}
+if (originalName.length() > MAX_FILE_NAME_LENGTH) {
+    throw new BusinessException("文件名长度不能超过255个字符");
+}
+String rawContentType = file.getContentType();
+if (rawContentType != null && rawContentType.length() > MAX_FILE_TYPE_LENGTH) {
+    throw new BusinessException("文件类型长度不能超过255个字符");
 }
         log.info("开始上传文件,userId={},knowledgeId={},fileName={}",
                 userId,
@@ -265,7 +277,7 @@ if (originalName == null
         }
 
 
-        if (!userId.equals(knowledge.getUserId())) {
+        if (userId == null || !userId.equals(knowledge.getUserId())) {
             throw new BusinessException("无权上传");
         }
 
@@ -291,6 +303,14 @@ if (originalName == null
         }
 
         String url = ossService.upload(file);
+        if (url != null && url.length() > MAX_FILE_URL_LENGTH) {
+            try {
+                ossService.delete(url);
+            } catch (Exception ignore) {
+                log.warn("超长URL清理OSS文件失败,urlLen={}", url.length(), ignore);
+            }
+            throw new BusinessException("文件存储地址长度超过限制");
+        }
 
         log.info("文件上传OSS成功,fileName={}",
                 file.getOriginalFilename());
@@ -323,68 +343,86 @@ entity.setStatus(FileStatus.PROCESSING.name());
         try {
             content = file.getBytes();
         } catch (IOException e) {
+            markUploadStartFailed(fileId, "文件读取失败");
             throw new BusinessException("文件读取失败");
         }
-        java.util.concurrent.CompletableFuture.runAsync(() -> {
-            boolean indexed = false;
-            FileOperationClaims.Claim oldClaim = null;
-            try {
-                documentService.handleDocument(
-                        new ByteArrayMultipartFile(content, fileName, contentType),
-                        fileId);
-                indexed = true;
-                oldClaim = fileOperations.claimCleanup(sameNameOldFiles.stream().map(FileEntity::getId).toList(),knowledgeId);
-                // 必须先确认所有旧版向量清空，任一失败都保留全部旧版本地定位信息。
-                for (FileEntity old : oldClaim.originals()) {
-                    try {
-                        vectorStoreService.deleteByFileId(old.getId());
-                    } catch (Exception cleanupError) {
-                        log.error("新索引已完成，旧版本向量清理失败，oldFileId={}", old.getId(), cleanupError);
-                        throw new BusinessException("新索引已完成，旧版本向量清理未完成，本地资料保留，可稍后重试删除旧版本");
-                    }
-                }
-                for (FileEntity old : oldClaim.originals()) {
-                    chunkMapper.deleteByFileId(old.getId());
-                    fileMapper.deleteById(old.getId());
-                    deleteOssBestEffort(old);
-                    log.info("旧版本已清理,fileId={}", old.getId());
-                }
-                fileOperations.updateStatus(fileId, FileStatus.SUCCESS.name(), null, null);
-                log.info("文件处理完成,fileId={}", fileId);
-            } catch (Exception e) {
-                if(oldClaim!=null) {
-                    try { fileOperations.restore(oldClaim); }
-                    catch(Exception restoreError) { log.error("旧版本状态恢复失败，fileId={}",fileId,restoreError); }
-                }
-                String stage=indexed?"CLEANUP":e instanceof IndexingFailureException?
-                        (sameNameOldFiles.isEmpty()?"INDEX":"INDEX_REPLACEMENT"):"UNKNOWN";
-                // 索引/旧向量清理失败时保留旧版本地记录；部分旧向量可能已清理。新记录置 FAILED
-                log.error("文件处理失败,fileId={}, 保留旧版本", fileId, e);
-                String reason = e.getMessage() == null ? "处理失败" : e.getMessage();
-                // 码点安全截断:直接 substring 可能切断裂代理对,产生 MySQL 无法接受的字符串
-                if (reason.length() > 500) {
-                    reason = reason.substring(0, reason.offsetByCodePoints(0,
-                            Character.codePointCount(reason, 0, 500)));
-                }
-                // 失败原因落库:用户在文件列表能看到"为什么 FAILED"(否则扫描件被拒时无从下手)。
-                // 二级故障兜底:置 FAILED 自身再失败也不能让状态卡死在 PROCESSING(PROCESSING 禁删,会卡死用户)
+        try {
+            java.util.concurrent.CompletableFuture.runAsync(() -> {
+                boolean indexed = false;
+                FileOperationClaims.Claim oldClaim = null;
                 try {
-                    fileOperations.updateStatus(fileId, FileStatus.FAILED.name(), reason, stage);
-                } catch (Exception statusEx) {
-                    log.error("置 FAILED(带原因)失败,fileId={}, 降级为仅置状态", fileId, statusEx);
-                    try {
-                        fileOperations.updateStatus(fileId, FileStatus.FAILED.name(), null, stage);
-                    } catch (Exception ignore) {
-                        log.error("置 FAILED 完全失败,fileId={} 状态将保持 PROCESSING", fileId, ignore);
+                    documentService.handleDocument(
+                            new ByteArrayMultipartFile(content, fileName, contentType),
+                            fileId);
+                    indexed = true;
+                    oldClaim = fileOperations.claimCleanup(sameNameOldFiles.stream().map(FileEntity::getId).toList(),knowledgeId);
+                    // 必须先确认所有旧版向量清空，任一失败都保留全部旧版本地定位信息。
+                    for (FileEntity old : oldClaim.originals()) {
+                        try {
+                            vectorStoreService.deleteByFileId(old.getId());
+                        } catch (Exception cleanupError) {
+                            log.error("新索引已完成，旧版本向量清理失败，oldFileId={}", old.getId(), cleanupError);
+                            throw new BusinessException("新索引已完成，旧版本向量清理未完成，本地资料保留，可稍后重试删除旧版本");
+                        }
                     }
+                    for (FileEntity old : oldClaim.originals()) {
+                        chunkMapper.deleteByFileId(old.getId());
+                        fileMapper.deleteById(old.getId());
+                        deleteOssBestEffort(old);
+                        log.info("旧版本已清理,fileId={}", old.getId());
+                    }
+                    fileOperations.updateStatus(fileId, FileStatus.SUCCESS.name(), null, null);
+                    log.info("文件处理完成,fileId={}", fileId);
+                } catch (Exception e) {
+                    if(oldClaim!=null) {
+                        try { fileOperations.restore(oldClaim); }
+                        catch(Exception restoreError) { log.error("旧版本状态恢复失败，fileId={}",fileId,restoreError); }
+                    }
+                    String stage=indexed?"CLEANUP":e instanceof IndexingFailureException?
+                            (sameNameOldFiles.isEmpty()?"INDEX":"INDEX_REPLACEMENT"):"UNKNOWN";
+                    // 索引/旧向量清理失败时保留旧版本地记录；部分旧向量可能已清理。新记录置 FAILED
+                    log.error("文件处理失败,fileId={}, 保留旧版本", fileId, e);
+                    String reason = e.getMessage() == null ? "处理失败" : e.getMessage();
+                    // 码点安全截断:直接 substring 可能切断裂代理对,产生 MySQL 无法接受的字符串
+                    if (reason.length() > 500) {
+                        reason = reason.substring(0, reason.offsetByCodePoints(0,
+                                Character.codePointCount(reason, 0, 500)));
+                    }
+                    markFailedWithFallback(fileId, reason, stage);
+                } finally {
+                    // 处理/旧版清理失败前也可能已改变 chunk/向量来源。
+                    retrievalService.invalidate(userId);
                 }
-            } finally {
-                // 处理/旧版清理失败前也可能已改变 chunk/向量来源。
-                retrievalService.invalidate(userId);
-            }
-        }, docProcessExecutor);
+            }, docProcessExecutor);
+        } catch (RuntimeException rejected) {
+            log.error("提交文档处理任务失败,fileId={}", fileId, rejected);
+            markUploadStartFailed(fileId, "文件处理队列繁忙，请稍后重试");
+            throw new BusinessException("文件处理队列繁忙，请稍后重试");
+        }
 
         return entity;
+    }
+
+    private void markUploadStartFailed(Long fileId, String reason) {
+        if (fileId == null) {
+            return;
+        }
+        markFailedWithFallback(fileId, reason, "UNKNOWN");
+    }
+
+    private void markFailedWithFallback(Long fileId, String reason, String stage) {
+        // 失败原因落库:用户在文件列表能看到"为什么 FAILED"(否则扫描件被拒时无从下手)。
+        // 二级故障兜底:置 FAILED 自身再失败也不能让状态卡死在 PROCESSING(PROCESSING 禁删,会卡死用户)
+        try {
+            fileOperations.updateStatus(fileId, FileStatus.FAILED.name(), reason, stage);
+        } catch (Exception statusEx) {
+            log.error("置 FAILED(带原因)失败,fileId={}, 降级为仅置状态", fileId, statusEx);
+            try {
+                fileOperations.updateStatus(fileId, FileStatus.FAILED.name(), null, stage);
+            } catch (Exception ignore) {
+                log.error("置 FAILED 完全失败,fileId={} 状态将保持 PROCESSING", fileId, ignore);
+            }
+        }
     }
 
     @Override
@@ -396,7 +434,10 @@ entity.setStatus(FileStatus.PROCESSING.name());
         // 权限校验:文件所属知识必须是当前用户的
         KnowledgeEntity knowledge = knowledgeMapper.selectById(file.getKnowledgeId());
         com.yansheng.aiknowledgebase.entity.UserEntity user = UserContext.get();
-        if (knowledge == null || user == null || !user.getUsername().equals(knowledge.getAuthor())) {
+        Long ownerId = UserContext.getUserId();
+        if (knowledge == null || user == null || ownerId == null || ownerId <= 0 || user.getUsername() == null
+                || !ownerId.equals(knowledge.getUserId())
+                || !user.getUsername().equals(knowledge.getAuthor())) {
             throw new BusinessException("无权删除该文件");
         }
         // PROCESSING 禁删:状态机未到终态时删除会留下孤儿 chunk/向量(与前端 FileListPanel 处理中禁删一致)

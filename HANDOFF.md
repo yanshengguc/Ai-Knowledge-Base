@@ -1,5 +1,20 @@
 # AI-Knowledge-Base 项目交接文档
 
+## 复习页与章节自查同 Token 认证代次边界加固（2026-11-29）
+
+修复学习复习与章节自查组件在同 token 认证代次变更下的异步状态边界缺陷：`Review.vue`（仅改 `<script setup>`，`<template>` 与 `<style>` 逐字节不变）以 `sessionContext: AuthContext` 统一替代 `sessionToken`，将 `initialize`/`loadReviews`/`refreshReviews`/`openReview`/`toggleExplanation`/`onAnswerSaved` 全部收敛至 `authCurrent(context)` 与 `isAuthContextCurrent(context)`；`onAuthChange(context)` 在中止在途读请求并即时失效 `referenceSeq`/`referenceLoading`/`referenceError` 后，于存在被中止读请求（`hadReads`）、登出（`!context.token`）或由空态登录（`!sessionContext.token && !!context.token`）时触发 `initialize()`，彻底消除同 token 换代、同 tick `clearToken(); setToken('A')`、同页 `localStorage` 变更及 `beginAuthAttempt()` 导致的空白详情、假性 `reviewEmpty` 或 `referenceLoading` 卡死，同时完整保留 `test-learning-attempt-drafts.mjs` 无在途读请求时 `A→B→A` 子组件挂载与登出零匿名请求契约，并为 `toggleExplanation()` 补齐 `validRecord(data, item) && data.userId === record.userId` 校验；`ChapterSelfCheck.vue`（`<template>` 与 `<style>` 逐字节不变）升级为 `sessionContext: AuthContext`、接入 `onAuthChange`（卸载反注册）与 `{ flush: 'sync' }` 监听阻断同 token 迟到响应；同步 `scripts/verify-learning-self-check.cjs` 跨标签换号后重开大纲抽屉步骤以对齐 `verify-learning-records.cjs:940-943`。新增第 21 套真实 SFC 单测 `frontend/scripts/test-learning-review-selfcheck-lifecycle.mjs`（初版 TDD 原像 2/8 → 8/8；独立复核提出 3 处 `Review.vue` 边界缺口后先红 8/11 → 11/11 全绿并二次复核 PASS），主控 10 项静态产物回归全部通过。[方案与验收](docs/plans/20261129-review-selfcheck-auth-boundaries.md)
+
+
+## 图谱失败态隐藏与可见初始化、高亮 Unicode 偏移与选区定时器清理（2026-11-29）
+
+修复前端 3 处边缘渲染与清理缺陷：`GraphPanel.vue`（`<style>` 逐字节不变）将 `.chart-container` 改为 `v-show="hasData && !loading && !loadFailed"`，彻底消除已有数据二次刷新失败时报空态与旧图谱叠显，并在 `loadGraph()` 写完数据后先置 `loading.value = false` 再 `await nextTick()` 与 `renderChart()`（保持 `activeLoad` 独占至 `finally`），避免 `echarts.init`/`setOption` 在 `0×0` 隐藏容器上执行；`highlight.ts` 的 `splitByQuery` 改用按码点构建的小写到原始 UTF-16 起止索引映射（`origStart`/`origEnd`），修复 `'İ'`（U+0130 → `'i\u0307'`）等大小写变长字符导致的高亮切片偏移；`useTextSelection.ts` 记录 `deferTimer` 与 `mounted` 标志，在重调度及 `onBeforeUnmount` 时清理待触发定时器。扩展 `test-graph-lifecycle.mjs`（TDD 原像 33/35 → 35/35）与 `test-locate-lifecycle.mjs`（原像 24/26 → 26/26），独立复核、主控 8 项验收及双端真实 ECharts 浏览器验收（`verify-graph-lifecycle.cjs`）全部通过。[方案与验收](docs/plans/20261129-graph-highlight-selection-polish.md)
+
+
+## 后端工具、模型空响应、MCP、图谱与控制器空体护栏（2026-11-29）
+
+补齐存档后后端深度巡检发现的全部 P2/P3 边缘空值与边界护栏：`FileTraceServiceImpl` 与 `WebSearchTool` 补齐 `params == null` 拦截及 `WebSearchTool` `count <= 0` 回退默认值，`ToolCallbackAdapter.call` 对 `null`/空白/`"null"` 统一传入 `Map.of()`；`FunctionCallingServiceImpl` 补齐 `ChatResponse`/`getResult()`/`getOutput()`/`getText()` 空值防护且消除第 0 步空响应误报步数上限，`GenerationServiceImpl.generate` 与 `ChatServiceImpl.ask` 统一归一化空回答防写空历史及 `length()` NPE；`KnowledgeMcpTools` 与 `GraphServiceImpl` 补齐 `userId <= 0` 与空结果/空列表防护；`AdminController`、`RetrievalController.locate` 与 `KnowledgeController.createNote` 补齐字面 JSON `null` 请求体判空；`KnowledgeServiceImpl` 在新增与更新入口补齐 `content` 65,535 UTF-8 字节（MySQL `TEXT`）上限拦截。新增 `ToolLlmMcpAndControllerGuardTest`（14 项）纳入 `scripts/test-offline.py` 白名单（76 → 77 类），TDD 原像 13 项全失败，修后聚焦 8 类 100/100、全量离线 77 类 / 704 项 0 失败，独立复核通过。[方案与验收](docs/plans/20261129-tool-llm-mcp-controller-guards.md)
+
+
 ## 管理端路由守卫并发 `ensureProfile()` 与懒加载分包 TOCTOU 竞态修复（2026-11-29）
 
 修复管理端鉴权链路两处竞态缺陷：`stores/user.ts` 在保留“同会话后发先至/最后发起胜出”语义的前提下新增 `activeProfile` 跟踪，当较早的 `ensureProfile()` 被同会话较新调用覆盖而不写入状态时等待较新调用结清再返回（严格单向等待 DAG，换号立即退出不跨账号阻塞），消除 `router.beforeEach` 并发调用时误读 `isAdmin === false` 误拒真实管理员；`router/index.ts` 在 `requiresAdmin` 守卫中捕获初始 `authContext`，等待 `ensureProfile()` 后已登出直跳 `login`、会话变更重拉新身份 Profile 再判定权限；`Admin.vue`（仅改 `<script setup>`，`<template>` 与 `<style>` 逐字节不变）将 `userStore.isAdmin` 纳入 `current()` 并在 `onMounted` 首行校验，封堵 `() => import('@/views/admin/Admin.vue')` 分包加载期间跨标签换号/登出的 TOCTOU 窗口且发出零 `/api/admin/*` 请求。扩展 `test-auth-session.mjs`（TDD 原像 57/61 → 61/61）与 `test-admin-lifecycle.mjs`（原像 30/32 → 32/32），独立复核及主控 8 项静态产物回归全部通过。[方案与验收](docs/plans/20261129-admin-guard-profile-races.md)

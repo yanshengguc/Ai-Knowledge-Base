@@ -36,11 +36,18 @@ public class ToolCallbackAdapter implements ToolCallback {
     @Override
     public String call(String toolInput) {
         try {
-            Map<String, Object> params =
-                    objectMapper.readValue(
-                            toolInput,
-                            new TypeReference<Map<String, Object>>() {}
-                    );
+            Map<String, Object> params;
+            if (toolInput == null || toolInput.isBlank()) {
+                params = Map.of();
+            } else {
+                params = objectMapper.readValue(
+                        toolInput,
+                        new TypeReference<Map<String, Object>>() {}
+                );
+                if (params == null) {
+                    params = Map.of();
+                }
+            }
 
             return tool.execute(params);
 

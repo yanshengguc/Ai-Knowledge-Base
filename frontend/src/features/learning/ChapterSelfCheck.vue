@@ -58,7 +58,8 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
-import { getToken } from '@/utils/auth'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
+import type { AuthContext } from '@/utils/auth'
 import { generateChapterSelfCheck } from '@/api/learning'
 import type { LearningSelfCheck, LearningSource } from '@/api/learning'
 
@@ -73,11 +74,12 @@ const result = ref<LearningSelfCheck | null>(null)
 const answerVisible = ref(false)
 let requestSeq = 0
 let disposed = false
-let sessionToken = getToken()
+let sessionContext: AuthContext = getAuthContext()
+const unsubscribeAuth = onAuthChange(() => { if (!disposed) reset() })
 
 function reset() {
   requestSeq += 1
-  sessionToken = getToken()
+  sessionContext = getAuthContext()
   loading.value = false
   failed.value = false
   errorMessage.value = ''
@@ -85,28 +87,30 @@ function reset() {
   answerVisible.value = false
 }
 
-function current(seq: number, token: string | null) {
+function current(seq: number, context: AuthContext) {
   if (disposed || seq !== requestSeq) return false
-  if (token !== getToken()) { reset(); return false }
+  if (!isAuthContextCurrent(context)) { reset(); return false }
   return true
 }
 
 function onAuthStorage(event: StorageEvent) {
-  if ((event.key === 'akb_token' || event.key === null) && sessionToken !== getToken()) reset()
+  if (event.storageArea !== localStorage) return
+  if ((event.key === 'akb_token' || event.key === null) && !isAuthContextCurrent(sessionContext)) reset()
 }
 
-watch(() => [props.nodeId, props.fileId, props.hasSources, userStore.token], reset)
+watch(() => [props.nodeId, props.fileId, props.hasSources, userStore.token], reset, { flush: 'sync' })
 onMounted(() => window.addEventListener('storage', onAuthStorage))
 onBeforeUnmount(() => {
   disposed = true
+  unsubscribeAuth()
   requestSeq += 1
   window.removeEventListener('storage', onAuthStorage)
 })
 
 async function generate() {
   if (loading.value || !props.hasSources) return
-  const token = getToken()
-  if (!token || token !== sessionToken) { reset(); return }
+  if (!sessionContext.token || !isAuthContextCurrent(sessionContext)) { reset(); return }
+  const context = sessionContext
   const nodeId = props.nodeId
   const fileId = props.fileId
   const seq = ++requestSeq
@@ -116,7 +120,7 @@ async function generate() {
   answerVisible.value = false
   try {
     const { data } = await generateChapterSelfCheck(nodeId)
-    if (!current(seq, token)) return
+    if (!current(seq, context)) return
     if (!data || data.nodeId !== nodeId || data.fileId !== fileId
       || !data.question?.trim() || !data.referenceAnswer?.trim()
       || !data.sources?.length || data.sources.some((source) => source.fileId !== fileId)) {
@@ -124,11 +128,11 @@ async function generate() {
     }
     result.value = data
   } catch (error) {
-    if (!current(seq, token)) return
+    if (!current(seq, context)) return
     failed.value = true
     errorMessage.value = error instanceof Error ? error.message : t('learning.failed')
   } finally {
-    if (current(seq, token)) loading.value = false
+    if (current(seq, context)) loading.value = false
   }
 }
 </script>

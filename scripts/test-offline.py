@@ -42,7 +42,7 @@ OFFLINE_TESTS = (
     "PdfParserTest", "PromptServiceImplTest", "RateLimitServiceTest",
     "RerankScoreFilterTest", "RetrievalLocateContractTest", "RetrievalServiceImplTest", "RetrievalCacheVisibilityTest",
     "RetrievalServiceTreeBoostTest", "SimpleTextSplitterTest",
-    "StructureAwareSplitterTest", "TokenCostCalculationTest", "TokenUsageServiceAndMapperTest", "ToolAuthLockoutAndReadGuardTest", "ToolRegistryImplTest",
+    "StructureAwareSplitterTest", "TokenCostCalculationTest", "TokenUsageServiceAndMapperTest", "ToolAuthLockoutAndReadGuardTest", "ToolLlmMcpAndControllerGuardTest", "ToolRegistryImplTest",
     "ToolTraceSummarizerTest", "UploadGenerationAndOutlineGuardTest", "UserServiceLoginValidationTest", "VectorInitializationTest", "VectorRetrievalDegradationTest", "VectorStoreDeleteRetryTest",
 )
 

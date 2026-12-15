@@ -122,7 +122,8 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useUserStore } from '@/stores/user'
-import { getToken, onAuthChange } from '@/utils/auth'
+import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
+import type { AuthContext } from '@/utils/auth'
 import {
   getLearningAttemptsStatus, getLearningRecord, listDueLearningReviews, revealLearningRecordReference,
 } from '@/api/learning'
@@ -155,7 +156,7 @@ let listSeq = 0
 let openSeq = 0
 let referenceSeq = 0
 let disposed = false
-let sessionToken: string | null = null
+let sessionContext: AuthContext = getAuthContext()
 
 type ReadChannel = 'status' | 'list' | 'detail'
 const reads = new Map<ReadChannel, AbortController>()
@@ -172,7 +173,16 @@ function cancelReads() {
   reads.clear()
 }
 
-const unsubscribeAuth = onAuthChange(cancelReads)
+const unsubscribeAuth = onAuthChange((context) => {
+  const hadReads = reads.size > 0
+  cancelReads()
+  referenceSeq += 1
+  referenceLoading.value = false
+  referenceError.value = ''
+  if (!disposed && (hadReads || !context.token || (!sessionContext.token && !!context.token))) {
+    void initialize()
+  }
+})
 
 function displayTime(value: string) {
   return value.replace('T', ' ')
@@ -194,9 +204,9 @@ function validRecord(record: LearningRecord, item: LearningReviewItem): boolean 
     && Array.isArray(record.sources) && record.sources.length > 0
 }
 
-function authCurrent(auth: string | null) {
-  if (auth === getToken()) return true
-  if (sessionToken !== getToken()) void initialize()
+function authCurrent(context: AuthContext) {
+  if (isAuthContextCurrent(context)) return true
+  if (!isAuthContextCurrent(sessionContext)) void initialize()
   return false
 }
 
@@ -215,8 +225,8 @@ function resetSelection() {
 
 async function initialize() {
   cancelReads()
-  const auth = getToken()
-  sessionToken = auth
+  const context = getAuthContext()
+  sessionContext = context
   const seq = ++statusSeq
   listSeq += 1
   openSeq += 1
@@ -228,50 +238,54 @@ async function initialize() {
   unavailable.value = false
   listError.value = ''
   resetSelection()
-  if (!auth) return
+  if (!context.token) return
 
   statusLoading.value = true
   const signal = startRead('status')
   try {
     const { data } = await getLearningAttemptsStatus(signal)
-    if (signal.aborted || disposed || seq !== statusSeq || !authCurrent(auth)) return
+    if (signal.aborted || disposed || seq !== statusSeq || !authCurrent(context)) return
     statusReady.value = true
     unavailable.value = data !== true
     if (!unavailable.value) await loadReviews()
   } catch (error) {
-    if (!signal.aborted && !disposed && seq === statusSeq && authCurrent(auth)) {
+    if (!signal.aborted && !disposed && seq === statusSeq && authCurrent(context)) {
       listError.value = error instanceof Error ? error.message : t('learning.reviewLoadFailed')
     }
   } finally {
     if (seq === statusSeq) reads.delete('status')
-    if (!disposed && seq === statusSeq && auth === getToken()) statusLoading.value = false
+    if (!disposed && seq === statusSeq && isAuthContextCurrent(context)) statusLoading.value = false
   }
 }
 
 async function loadReviews() {
+  const context = sessionContext
+  if (!isAuthContextCurrent(context)) {
+    void initialize()
+    return
+  }
   const seq = ++listSeq
-  const auth = sessionToken
   const signal = startRead('list')
   listLoading.value = true
   listError.value = ''
   try {
     const { data } = await listDueLearningReviews(signal)
-    if (signal.aborted || disposed || seq !== listSeq || !authCurrent(auth)) return
+    if (signal.aborted || disposed || seq !== listSeq || !authCurrent(context)) return
     if (!Array.isArray(data) || data.some((item) => !validReview(item))) throw new Error(t('learning.reviewLoadFailed'))
     reviews.value = data.slice(0, 20)
   } catch (error) {
-    if (!signal.aborted && !disposed && seq === listSeq && authCurrent(auth)) {
+    if (!signal.aborted && !disposed && seq === listSeq && authCurrent(context)) {
       listError.value = error instanceof Error ? error.message : t('learning.reviewLoadFailed')
     }
   } finally {
     if (seq === listSeq) reads.delete('list')
-    if (!disposed && seq === listSeq && auth === getToken()) listLoading.value = false
+    if (!disposed && seq === listSeq && isAuthContextCurrent(context)) listLoading.value = false
   }
 }
 
 function refreshReviews() {
   if (statusLoading.value || listLoading.value || disposed) return
-  if (sessionToken !== getToken()) {
+  if (!isAuthContextCurrent(sessionContext)) {
     void initialize()
     return
   }
@@ -281,7 +295,7 @@ function refreshReviews() {
 
 async function openReview(item: LearningReviewItem) {
   if (disposed) return
-  if (sessionToken !== getToken()) {
+  if (!isAuthContextCurrent(sessionContext)) {
     void initialize()
     return
   }
@@ -298,19 +312,19 @@ async function openReview(item: LearningReviewItem) {
   explanationVisible.value = false
   attemptsVisible.value = false
   savedMessage.value = false
-  const auth = sessionToken
+  const context = sessionContext
   try {
     const { data } = await getLearningRecord(item.recordId, signal)
-    if (signal.aborted || disposed || seq !== openSeq || selectedItem.value?.recordId !== item.recordId || !authCurrent(auth)) return
+    if (signal.aborted || disposed || seq !== openSeq || selectedItem.value?.recordId !== item.recordId || !authCurrent(context)) return
     if (!validRecord(data, item)) throw new Error(t('learning.reviewRecordInvalid'))
     selectedRecord.value = data
   } catch (error) {
-    if (!signal.aborted && !disposed && seq === openSeq && selectedItem.value?.recordId === item.recordId && authCurrent(auth)) {
+    if (!signal.aborted && !disposed && seq === openSeq && selectedItem.value?.recordId === item.recordId && authCurrent(context)) {
       openError.value = error instanceof Error ? error.message : t('learning.reviewOpenFailed')
     }
   } finally {
     if (seq === openSeq) reads.delete('detail')
-    if (!disposed && seq === openSeq && selectedItem.value?.recordId === item.recordId && auth === getToken()) detailLoading.value = false
+    if (!disposed && seq === openSeq && selectedItem.value?.recordId === item.recordId && isAuthContextCurrent(context)) detailLoading.value = false
   }
 }
 
@@ -327,7 +341,7 @@ async function toggleExplanation() {
   const item = selectedItem.value
   const record = selectedRecord.value
   if (!item || !record || referenceLoading.value) return
-  if (sessionToken !== getToken()) {
+  if (!isAuthContextCurrent(sessionContext)) {
     void initialize()
     return
   }
@@ -340,28 +354,28 @@ async function toggleExplanation() {
     return
   }
   const seq = ++referenceSeq
-  const auth = sessionToken
+  const context = sessionContext
   referenceLoading.value = true
   referenceError.value = ''
   try {
     const { data } = await revealLearningRecordReference(record.id)
-    if (disposed || seq !== referenceSeq || selectedItem.value?.recordId !== item.recordId || !authCurrent(auth)) return
-    if (!data || data.id !== record.id || !data.referenceRevealed || typeof data.referenceAnswer !== 'string') {
+    if (disposed || seq !== referenceSeq || selectedItem.value?.recordId !== item.recordId || !authCurrent(context)) return
+    if (!validRecord(data, item) || data.userId !== record.userId || !data.referenceRevealed || typeof data.referenceAnswer !== 'string') {
       throw new Error(t('learning.reviewExplanationFailed'))
     }
     selectedRecord.value = data
     explanationVisible.value = true
   } catch (error) {
-    if (!disposed && seq === referenceSeq && selectedItem.value?.recordId === item.recordId && authCurrent(auth)) {
+    if (!disposed && seq === referenceSeq && selectedItem.value?.recordId === item.recordId && authCurrent(context)) {
       referenceError.value = error instanceof Error ? error.message : t('learning.reviewExplanationFailed')
     }
   } finally {
-    if (!disposed && seq === referenceSeq && selectedItem.value?.recordId === item.recordId && auth === getToken()) referenceLoading.value = false
+    if (!disposed && seq === referenceSeq && selectedItem.value?.recordId === item.recordId && isAuthContextCurrent(context)) referenceLoading.value = false
   }
 }
 
 function onAnswerSaved(attempt: LearningAnswerAttempt) {
-  if (disposed || !selectedRecord.value || attempt.recordId !== selectedRecord.value.id || !authCurrent(sessionToken)) return
+  if (disposed || !selectedRecord.value || attempt.recordId !== selectedRecord.value.id || !authCurrent(sessionContext)) return
   savedMessage.value = true
   void loadReviews()
 }
@@ -369,12 +383,14 @@ function onAnswerSaved(attempt: LearningAnswerAttempt) {
 function onAuthStorage(event: StorageEvent) {
   if (event.storageArea !== localStorage) return
   // A clear ends the previous session even if the same token was already restored.
-  if ((event.key === null && sessionToken)
-    || (event.key === 'akb_token' && event.newValue !== sessionToken)) void initialize()
+  if (!isAuthContextCurrent(sessionContext)
+    && ((event.key === null && sessionContext.token) || event.key === 'akb_token')) {
+    void initialize()
+  }
 }
 
 watch(() => userStore.token, (value) => {
-  if (value !== sessionToken) void initialize()
+  if ((value || null) !== sessionContext.token) void initialize()
 })
 onMounted(() => {
   window.addEventListener('storage', onAuthStorage)

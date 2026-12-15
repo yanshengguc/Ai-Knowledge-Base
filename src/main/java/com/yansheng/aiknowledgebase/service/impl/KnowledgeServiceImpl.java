@@ -65,6 +65,8 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     /** B-104 分页护栏:与管理端 admin/users 口径一致(默认 10 / 上限 50) */
     private static final int DEFAULT_PAGE_SIZE = 10;
     private static final int MAX_PAGE_SIZE = 50;
+    /** MySQL TEXT 最大 65,535 UTF-8 字节 */
+    private static final int MAX_CONTENT_UTF8_BYTES = 65535;
 
     public KnowledgeServiceImpl(KnowledgeMapper knowledgeMapper, FileMapper fileMapper, ChunkMapper chunkMapper,
                                 VectorStoreService vectorStoreService,
@@ -324,6 +326,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         if (dto.getContent() == null || dto.getContent().trim().isEmpty()) {
             throw new BusinessException("内容不能为空");
         }
+        validateContentLength(dto.getContent());
         String title = sanitizeTitle(dto.getTitle());
         if (title.isEmpty()) {
             throw new BusinessException("标题不能为空");
@@ -354,6 +357,7 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         if (dto.getContent() == null || dto.getContent().trim().isEmpty()) {
             throw new BusinessException("内容不能为空");
         }
+        validateContentLength(dto.getContent());
         String title = sanitizeTitle(dto.getTitle());
         if (title.isEmpty()) {
             throw new BusinessException("标题不能为空");
@@ -509,6 +513,12 @@ public class KnowledgeServiceImpl implements KnowledgeService {
         }
         log.info("笔记创建并索引完成, noteFileId={}, knowledgeId={}, title={}",
                 note.getId(), knowledgeId, title);
+    }
+
+    private void validateContentLength(String content) {
+        if (content != null && content.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > MAX_CONTENT_UTF8_BYTES) {
+            throw new BusinessException("正文内容过长，请控制在 65535 字节以内");
+        }
     }
 
     /**

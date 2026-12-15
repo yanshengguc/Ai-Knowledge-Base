@@ -1,5 +1,17 @@
 # Sprint 10 · 目标：B-110 知识跳转 MVP（选中文本 → 复用 RAG 检索定位 → 原文高亮）
 
+## 2026-11-29 复习页与章节自查同 Token 认证代次边界加固
+
+为 `Review.vue` 统一接入 `sessionContext: AuthContext` 与 `authCurrent(context)`，并在 `onAuthChange` 中覆盖在途读中止、登出与同 tick `clearToken(); setToken('A')` 重置重载、补齐 `toggleExplanation()` `validRecord`/`userId` 与同页 `localStorage` 变更保护（保留 `A→B→A` 子组件契约）；为 `ChapterSelfCheck.vue` 补齐 `AuthContext`、`onAuthChange` 与 `{ flush: 'sync' }`；对齐 `verify-learning-self-check.cjs` 跨标签重开抽屉步骤。新增第 21 套单测 `test-learning-review-selfcheck-lifecycle.mjs`（11/11 全绿，独立复核先指出 3 处缺口修后复审 PASS），主控 10 项静态产物回归全部通过。[验收](plans/20261129-review-selfcheck-auth-boundaries.md)
+
+## 2026-11-29 图谱失败态隐藏与可见初始化、高亮 Unicode 偏移与选区定时器清理
+
+为 `GraphPanel.vue` 补齐 `v-show="hasData && !loading && !loadFailed"` 及可见后初始化 `echarts`；为 `highlight.ts` 补齐大小写变长字符（如 `'İ'`）UTF-16 起止索引映射；为 `useTextSelection.ts` 补齐卸载清理 `deferTimer`。`test-graph-lifecycle.mjs` 33/35 → 35/35，`test-locate-lifecycle.mjs` 24/26 → 26/26，主控 8 项验收、双端 `verify-graph-lifecycle.cjs` 与独立复核全部通过。[验收](plans/20261129-graph-highlight-selection-polish.md)
+
+## 2026-11-29 后端工具、模型空响应、MCP、图谱与控制器空体护栏
+
+统一补齐 `FileTraceServiceImpl`/`WebSearchTool`/`ToolCallbackAdapter` 空参及非正 `count`、`FunctionCallingServiceImpl`/`GenerationServiceImpl`/`ChatServiceImpl` 模型空响应与空文本防 NPE、`KnowledgeMcpTools`/`GraphServiceImpl` `userId <= 0` 与空列表、`AdminController`/`RetrievalController`/`KnowledgeController` 空 DTO 及 `KnowledgeServiceImpl` 正文 65,535 UTF-8 字节边界。新增 `ToolLlmMcpAndControllerGuardTest`（14 项）纳入离线白名单（77 类 / 704 项 0 失败）。[验收](plans/20261129-tool-llm-mcp-controller-guards.md)
+
 ## 2026-11-29 管理端路由守卫并发 `ensureProfile()` 与懒加载分包 TOCTOU 竞态修复
 
 为 `stores/user.ts` 补齐同会话并发 `ensureProfile()` 等待最新在途结果机制（防误读 `isAdmin === false` 且保留后发胜出语义），为 `router/index.ts` `requiresAdmin` 补齐登出跳 `login` 与换号重检 Profile，为 `Admin.vue` `current()`/`onMounted` 补齐 `userStore.isAdmin` 复核封堵懒加载分包 TOCTOU 窗口。`test-auth-session.mjs` 原像 57/61 → 61/61，`test-admin-lifecycle.mjs` 原像 30/32 → 32/32，主控 8 项静态产物与独立复核全部通过。[验收](plans/20261129-admin-guard-profile-races.md)

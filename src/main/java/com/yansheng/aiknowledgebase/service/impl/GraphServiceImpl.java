@@ -65,7 +65,7 @@ public class GraphServiceImpl implements GraphService {
     @Override
     public GraphVO getGraph() {
         Long userId = UserContext.getUserId();
-        if (userId == null) {
+        if (userId == null || userId <= 0) {
             throw new BusinessException("未登录");
         }
 
@@ -74,6 +74,9 @@ public class GraphServiceImpl implements GraphService {
         List<FileEntity> allFiles = new ArrayList<>();
 
         List<KnowledgeEntity> knowledges = knowledgeMapper.selectByUserId(userId);
+        if (knowledges == null) {
+            knowledges = List.of();
+        }
         for (KnowledgeEntity k : knowledges) {
             GraphVO.NodeVO kn = new GraphVO.NodeVO();
             kn.setId("k-" + k.getId());
@@ -84,6 +87,9 @@ public class GraphServiceImpl implements GraphService {
             nodes.add(kn);
 
             List<FileEntity> files = fileMapper.selectFileByKnowledgeId(k.getId());
+            if (files == null) {
+                files = List.of();
+            }
             for (FileEntity f : files) {
                 GraphVO.NodeVO fn = new GraphVO.NodeVO();
                 fn.setId("f-" + f.getId());

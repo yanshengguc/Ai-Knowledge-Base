@@ -63,9 +63,24 @@ export function useTextSelection(options: TextSelectionOptions) {
     visible.value = true
   }
 
+  let deferTimer: number | null = null
+  let mounted = false
+
+  function clearDeferred() {
+    if (deferTimer !== null) {
+      window.clearTimeout(deferTimer)
+      deferTimer = null
+    }
+  }
+
   // 等一个宏任务,确保浏览器已更新 selection 后再读取
   function evaluateDeferred() {
-    window.setTimeout(evaluate, 0)
+    clearDeferred()
+    deferTimer = window.setTimeout(() => {
+      deferTimer = null
+      if (!mounted) return
+      evaluate()
+    }, 0)
   }
 
   function onKeyDown(e: KeyboardEvent) {
@@ -73,6 +88,7 @@ export function useTextSelection(options: TextSelectionOptions) {
   }
 
   onMounted(() => {
+    mounted = true
     document.addEventListener('mouseup', evaluateDeferred)
     document.addEventListener('touchend', evaluateDeferred)
     document.addEventListener('selectionchange', evaluate)
@@ -82,6 +98,8 @@ export function useTextSelection(options: TextSelectionOptions) {
   })
 
   onBeforeUnmount(() => {
+    mounted = false
+    clearDeferred()
     document.removeEventListener('mouseup', evaluateDeferred)
     document.removeEventListener('touchend', evaluateDeferred)
     document.removeEventListener('selectionchange', evaluate)

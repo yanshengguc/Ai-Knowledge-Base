@@ -11,7 +11,7 @@ import { AxiosError, AxiosHeaders, CanceledError } from 'axios'
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const out = path.resolve(process.env.LOCATE_LIFECYCLE_OUTPUT_DIR || path.join(root, 'node_modules/.cache/locate-lifecycle'))
 await mkdir(out, { recursive: true })
-const paths = { auth: 'src/utils/auth.ts', request: 'src/api/request.ts', knowledge: 'src/api/modules/knowledge.ts', highlight: 'src/utils/highlight.ts', panel: 'src/features/locate/KnowledgeLocatePanel.vue' }
+const paths = { auth: 'src/utils/auth.ts', request: 'src/api/request.ts', knowledge: 'src/api/modules/knowledge.ts', highlight: 'src/utils/highlight.ts', selection: 'src/composables/useTextSelection.ts', panel: 'src/features/locate/KnowledgeLocatePanel.vue' }
 const entries = Object.fromEntries(Object.keys(paths).map(name => [name, path.join(out, `${name}-${process.pid}.mjs`)]))
 const urls = Object.fromEntries(Object.entries(entries).map(([name, filename]) => [name, pathToFileURL(filename).href]))
 const aliases = { '@/utils/auth': 'auth', '@/api/request': 'request', '@/api/modules/knowledge': 'knowledge', '@/utils/highlight': 'highlight' }
@@ -51,7 +51,7 @@ function instances(vnode, all = []) { if (!vnode) return all; if (vnode.componen
 let passed = 0, failed = 0
 async function test(name, body) { try { await body(); passed++; console.log(`PASS ${name}`) } catch (error) { failed++; console.error(`FAIL ${name}: ${error.stack}`) } }
 try {
-  const auth = await import(urls.auth), request = (await import(urls.request)).default, api = await import(urls.knowledge), Panel = (await import(urls.panel)).default
+  const auth = await import(urls.auth), request = (await import(urls.request)).default, api = await import(urls.knowledge), { splitByQuery } = await import(urls.highlight), { useTextSelection } = await import(urls.selection), Panel = (await import(urls.panel)).default
   function fixture() {
     globalThis.localStorage = memory(); auth.setToken('A')
     const t = { calls: [], messages: [], routes: [], previewOpens: [], previewVisible: false, held: [], queues: new Map() }
@@ -141,6 +141,69 @@ try {
   await test('legacy one/two argument API and separate consumer remain independent of owned cancellation', async () => {
     const t = fixture(), own = t.hold('A'), other = t.hold('other')
     try { const task = t.state.locate('A'); const separate = api.locateChunks('other', 3); await turn(); t.close(); own.resolve(ok([])); other.resolve(ok([hit('other')])); const result = await separate; await task; assert.equal(result.data[0].fileName, 'other.md'); assert.deepEqual(t.calls[1].body, { query: 'other', topK: 3 }); assert.equal(t.calls[1].config.signal, undefined); assert.equal(t.calls[0].config.signal?.aborted, true); await api.locateChunks('compat'); assert.deepEqual(t.calls[2].body, { query: 'compat' }); assert.equal(auth.getToken(), 'A'); assert.deepEqual(t.messages, []) } finally { await t.end() }
+  })
+  await test('splitByQuery maps Unicode case-expansion (e.g. İ -> i\\u0307) accurately without shifting indices', async () => {
+    const cases = [
+      ['İ hello world', 'hello', [{ text: 'İ ', hit: false }, { text: 'hello', hit: true }, { text: ' world', hit: false }]],
+      ['İ foo İ bar', 'bar', [{ text: 'İ foo İ ', hit: false }, { text: 'bar', hit: true }]],
+      ['İstanbul', 'i\u0307', [{ text: 'İ', hit: true }, { text: 'stanbul', hit: false }]],
+    ]
+    for (const [input, query, expected] of cases) {
+      const segs = splitByQuery(input, query)
+      assert.deepEqual(segs, expected)
+      assert.equal(segs.map(s => s.text).join(''), input)
+    }
+  })
+  await test('useTextSelection cancels pending deferred evaluate timer on unmount and still evaluates while mounted', async () => {
+    const prevDoc = globalThis.document, prevWin = globalThis.window
+    const docListeners = new Map(), winListeners = new Map()
+    let isWithinCalls = 0
+    globalThis.document = {
+      addEventListener: (ev, fn) => { if (!docListeners.has(ev)) docListeners.set(ev, new Set()); docListeners.get(ev).add(fn) },
+      removeEventListener: (ev, fn) => docListeners.get(ev)?.delete(fn),
+    }
+    globalThis.window = {
+      addEventListener: (ev, fn) => { if (!winListeners.has(ev)) winListeners.set(ev, new Set()); winListeners.get(ev).add(fn) },
+      removeEventListener: (ev, fn) => winListeners.get(ev)?.delete(fn),
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      getSelection: () => ({
+        isCollapsed: false,
+        rangeCount: 1,
+        toString: () => 'selected text',
+        getRangeAt: () => ({
+          startContainer: {},
+          endContainer: {},
+          getBoundingClientRect: () => ({ left: 10, top: 20, width: 50, height: 14, bottom: 34 }),
+        }),
+      }),
+    }
+    const Host = defineComponent({
+      setup() {
+        return useTextSelection({ isWithin: () => { isWithinCalls++; return true } })
+      },
+      render: () => null,
+    })
+    try {
+      const app1 = renderer.createApp(Host)
+      app1.mount({ type: 'root', children: [] })
+      for (const fn of docListeners.get('mouseup') ?? []) fn()
+      await new Promise(r => setTimeout(r, 20))
+      assert.equal(isWithinCalls, 2)
+      assert.equal(app1._instance.setupState.visible, true)
+      app1.unmount()
+
+      isWithinCalls = 0
+      const app2 = renderer.createApp(Host)
+      app2.mount({ type: 'root', children: [] })
+      for (const fn of docListeners.get('mouseup') ?? []) fn()
+      app2.unmount()
+      await new Promise(r => setTimeout(r, 20))
+      assert.equal(isWithinCalls, 0)
+    } finally {
+      if (prevDoc === undefined) delete globalThis.document; else globalThis.document = prevDoc
+      if (prevWin === undefined) delete globalThis.window; else globalThis.window = prevWin
+    }
   })
 } finally { for (const entry of Object.values(entries)) await rm(entry, { force: true }); delete globalThis.localStorage; delete globalThis.__locatePreview }
 console.log(`RESULT ${passed} passed; ${failed} failed`)

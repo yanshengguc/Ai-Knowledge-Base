@@ -4,6 +4,7 @@ import com.yansheng.aiknowledgebase.common.Result;
 import com.yansheng.aiknowledgebase.dto.KnowledgeAddDTO;
 import com.yansheng.aiknowledgebase.dto.KnowledgeUpdateDTO;
 import com.yansheng.aiknowledgebase.dto.NoteDTO;
+import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.KnowledgeService;
 import com.yansheng.aiknowledgebase.vo.KnowledgeDetailVO;
 import com.yansheng.aiknowledgebase.vo.KnowledgePageVO;
@@ -69,6 +70,9 @@ public class KnowledgeController {
     /** 写优先:在知识条目下新建 Markdown 笔记(内容同步切片+向量化,立刻可检索) */
     @PostMapping("/knowledge/{id}/note")
     public Result<Void> createNote(@PathVariable Long id, @Valid @RequestBody NoteDTO dto) {
+        if (dto == null) {
+            throw new BusinessException("笔记参数不能为空");
+        }
         knowledgeService.createNote(id, dto.getTitle(), dto.getContent(), dto.getSource());
         return Result.success();
     }

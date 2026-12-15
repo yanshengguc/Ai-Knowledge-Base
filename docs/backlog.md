@@ -1,6 +1,18 @@
 # 产品待办（Product Backlog）
 
 <!--
+- [x] [P2] 修复 `Review.vue` 同 token 换代/同 tick `clearToken(); setToken('A')`/同页 `localStorage` 变更/`beginAuthAttempt()` 导致空白详情、假性 `reviewEmpty` 或 `referenceLoading` 卡死及 `toggleExplanation()` 缺少 `validRecord`/`userId` 校验，以及 `ChapterSelfCheck.vue` 缺少 `onAuthChange`/`AuthContext`/`{ flush: 'sync' }`，并对齐 `verify-learning-self-check.cjs` 跨标签重开大纲步骤；新增第 21 套 SFC 单测 `test-learning-review-selfcheck-lifecycle.mjs`（11/11 全绿，独立复核二审 PASS），已完成本机 10 项静态产物验收。[验收记录](plans/20261129-review-selfcheck-auth-boundaries.md)
+-->
+
+<!--
+- [x] [P2] 修复 `GraphPanel.vue` 刷新失败时报错空态与旧图谱叠显及隐藏态 `0×0` 初始化 ECharts、`highlight.ts` Unicode 大小写变长字符（`'İ'`）高亮偏移与 `useTextSelection.ts` 卸载未清理 `setTimeout` 三处缺陷；扩展 `test-graph-lifecycle.mjs`（33/35 → 35/35）与 `test-locate-lifecycle.mjs`（24/26 → 26/26），已完成本机 8 项验收与双端 `verify-graph-lifecycle.cjs`。[验收记录](plans/20261129-graph-highlight-selection-polish.md)
+-->
+
+<!--
+- [x] [P2] 修复后端 12 处工具/适配器空输入、模型空响应 NPE 与误报步数上限、MCP/图谱空值兜底、控制器字面 JSON `null` DTO NPE 及知识正文超 MySQL `TEXT`（65,535 字节）边界；新增 `ToolLlmMcpAndControllerGuardTest` 扩展离线 Java 白名单至 77 类 / 704 用例全绿。[验收记录](plans/20261129-tool-llm-mcp-controller-guards.md)
+-->
+
+<!--
 - [x] [P2] 修复 `stores/user.ts` 同会话并发 `ensureProfile()` 提前返回误拒管理员、`router/index.ts` `requiresAdmin` 等待期间登出/换号未重检及 `Admin.vue` 懒加载分包 TOCTOU 越权挂载三处缺陷；扩展 `test-auth-session.mjs`（原像 57/61 → 61/61）与 `test-admin-lifecycle.mjs`（原像 30/32 → 32/32），已完成本机 8 项验收。[验收记录](plans/20261129-admin-guard-profile-races.md)
 -->
 

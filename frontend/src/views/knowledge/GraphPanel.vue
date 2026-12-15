@@ -30,7 +30,7 @@
         <div v-else-if="!hasData" class="graph-empty">
           <el-empty :description="t('graph.empty')" />
         </div>
-        <div v-show="hasData && !loading" ref="chartRef" class="chart-container" />
+        <div v-show="hasData && !loading && !loadFailed" ref="chartRef" class="chart-container" />
       </el-card>
 
       <el-card v-if="selected" shadow="never" class="side-card">
@@ -259,6 +259,7 @@ async function loadGraph() {
     nodes.value = vo?.nodes ?? []
     edges.value = vo?.edges ?? []
     selected.value = null
+    loading.value = false
     await nextTick()
     if (current(operation)) {
       renderChart()

@@ -58,7 +58,7 @@ const renderer = createRenderer({
 const SlotUI = defineComponent({ setup: (_props, { slots, attrs }) => () => h('span', attrs, [slots.header?.(), slots.default?.()]) })
 globalThis.__graphPreview = defineComponent({ setup: (_props, { expose }) => { expose({ open: file => globalThis.__graphFixture.previews.push(file) }); return () => h('div') } })
 globalThis.__graphGraphics = {
-  use() {}, init(element) { const s = globalThis.__graphFixture; const chart = { element, options: [], handlers: new Map(), disposed: false, resizes: 0, setOption(option) { assert.equal(this.disposed, false); this.options.push(option) }, on(event, fn) { this.handlers.set(event, fn) }, resize() { assert.equal(this.disposed, false); this.resizes++ }, dispose() { this.disposed = true } }; s.charts.push(chart); return chart },
+  use() {}, init(element) { const s = globalThis.__graphFixture; const chart = { element, initDisplay: element.style?.display ?? '', optionDisplays: [], options: [], handlers: new Map(), disposed: false, resizes: 0, setOption(option) { assert.equal(this.disposed, false); this.optionDisplays.push(element.style?.display ?? ''); this.options.push(option) }, on(event, fn) { this.handlers.set(event, fn) }, resize() { assert.equal(this.disposed, false); this.resizes++ }, dispose() { this.disposed = true } }; s.charts.push(chart); return chart },
 }
 globalThis.ResizeObserver = class { constructor(fn) { this.fn = fn; this.disconnected = false; globalThis.__graphFixture.observers.push(this) } observe(el) { this.element = el } disconnect() { this.disconnected = true } }
 globalThis.document = { documentElement: { dataset: {} } }
@@ -202,6 +202,36 @@ try {
       assert.equal(chart.options.length, initialOptionsCount + 2)
       assert.equal(chart.options.at(-1).series[0].data[0].label.color, '#526078')
       assert.equal(chart.options.at(-1).series[0].links[0].lineStyle.color, '#98acca')
+    } finally { await s.end() }
+  })
+  await test('failed refresh hides chart container so error empty-state and stale chart never stack, and retry restores visibility', async () => {
+    const s = fixture(), m = s.mount()
+    try {
+      await turn()
+      assert.notEqual(s.charts[0].element.style.display, 'none')
+      const p = s.hold(), op = m.vm.loadGraph()
+      await turn()
+      p.resolve({ httpStatus: 500 })
+      await op
+      await turn()
+      assert.equal(m.vm.loadFailed, true)
+      assert.equal(m.vm.hasData, true)
+      assert.equal(s.charts[0].element.style.display, 'none')
+      await m.vm.loadGraph()
+      await turn()
+      assert.equal(m.vm.loadFailed, false)
+      assert.notEqual(s.charts[0].element.style.display, 'none')
+    } finally { await s.end() }
+  })
+  await test('echarts.init and setOption run only after chart container is visible (loading === false)', async () => {
+    const s = fixture(), m = s.mount()
+    try {
+      await turn()
+      assert.equal(m.vm.loading, false)
+      assert.equal(s.charts.length, 1)
+      assert.notEqual(s.charts[0].initDisplay, 'none')
+      assert.ok(s.charts[0].optionDisplays.length > 0)
+      assert.ok(s.charts[0].optionDisplays.every(d => d !== 'none'))
     } finally { await s.end() }
   })
 } finally {

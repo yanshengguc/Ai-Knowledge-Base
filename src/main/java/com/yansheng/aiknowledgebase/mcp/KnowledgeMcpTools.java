@@ -80,15 +80,18 @@ public class KnowledgeMcpTools {
             log.error("MCP knowledge_search 向量检索失败,返回空结果: {}", e.getMessage());
             results = List.of();
         }
+        if (results == null) {
+            results = List.of();
+        }
 
         // 按 fileId 去重,保留最高分;轻量返回
         Map<Long, SearchResult> bestByFile = new LinkedHashMap<>();
         for (SearchResult r : results) {
-            if (r.getFileId() == null) {
+            if (r == null || r.getFileId() == null) {
                 continue;
             }
             SearchResult prev = bestByFile.get(r.getFileId());
-            if (prev == null || r.getScore() > prev.getScore()) {
+            if (prev == null || (r.getScore() != null && (prev.getScore() == null || r.getScore() > prev.getScore()))) {
                 bestByFile.put(r.getFileId(), r);
             }
         }
@@ -122,9 +125,18 @@ public class KnowledgeMcpTools {
 
         // 一条 SQL 聚合统计,消除 selectAll + N+1 查询
         Map<String, Object> counts = knowledgeMapper.selectStatsByUserId(userId);
+        if (counts == null) {
+            counts = Map.of();
+        }
         List<Map<String, Object>> statusRows = fileMapper.selectStatusSummaryByUserId(userId);
+        if (statusRows == null) {
+            statusRows = List.of();
+        }
         Map<String, Integer> statusSummary = new LinkedHashMap<>();
         for (Map<String, Object> row : statusRows) {
+            if (row == null) {
+                continue;
+            }
             Object status = row.get("status");
             Object count = row.get("count");
             statusSummary.put(String.valueOf(status),
@@ -162,7 +174,7 @@ public class KnowledgeMcpTools {
     /** 认证门禁:MCP 工具必须携带有效 JWT 才允许访问业务数据 */
     private Long requireUser() {
         Long userId = com.yansheng.aiknowledgebase.utils.UserContext.getUserId();
-        if (userId == null) {
+        if (userId == null || userId <= 0) {
             throw new BusinessException("MCP 工具需要认证:请在请求头携带 Bearer JWT(Authorization: Bearer <token>)");
         }
         return userId;

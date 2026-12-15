@@ -111,11 +111,17 @@ public class FunctionCallingServiceImpl implements FunctionCallingService {
 
         int step = 0;
         String finalAnswer = null;
+        boolean emptyResponse = false;
         while (step < maxSteps) {
             run.checkActive();
             ChatResponse response = openAiChatModel.call(new Prompt(messages, options));
             recordUsage(userId, response);
             run.checkActive();
+            if (response == null || response.getResult() == null || response.getResult().getOutput() == null) {
+                log.warn("Agent Loop 第 {} 轮模型返回空响应", step + 1);
+                emptyResponse = true;
+                break;
+            }
             AssistantMessage assistantMsg = response.getResult().getOutput();
             messages.add(assistantMsg);
 
@@ -144,8 +150,13 @@ public class FunctionCallingServiceImpl implements FunctionCallingService {
             }
 
             // 模型不再调工具 = 最终答案
-            finalAnswer = assistantMsg.getText();
+            String text = assistantMsg.getText();
+            finalAnswer = text == null ? "" : text;
             break;
+        }
+
+        if (emptyResponse) {
+            return "模型未返回有效回答，请稍后重试。";
         }
 
         /*
@@ -160,7 +171,7 @@ public class FunctionCallingServiceImpl implements FunctionCallingService {
 
     /** Agent 模式的模型调用也记账:否则每次对话被拆成多轮 LLM 调用反而绕过了成本治理 */
     private void recordUsage(Long userId, ChatResponse response) {
-        if (userId == null) {
+        if (userId == null || response == null || response.getMetadata() == null) {
             return;
         }
         try {

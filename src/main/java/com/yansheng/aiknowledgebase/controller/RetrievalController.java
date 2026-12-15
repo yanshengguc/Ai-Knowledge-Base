@@ -39,6 +39,9 @@ public class RetrievalController {
         if (UserContext.getUserId() == null) {
             throw new BusinessException("用户未登录");
         }
+        if (dto == null || dto.getQuery() == null || dto.getQuery().isBlank()) {
+            throw new BusinessException("查询内容不能为空");
+        }
         int topK = normalizeTopK(dto.getTopK());
         List<SearchResult> hits = retrievalService.retrieveTopK(dto.getQuery().trim());
         List<ChunkHitVO> vos = new ArrayList<>();

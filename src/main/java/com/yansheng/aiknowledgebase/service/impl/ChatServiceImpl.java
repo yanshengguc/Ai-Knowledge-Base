@@ -74,16 +74,17 @@ public class ChatServiceImpl implements ChatService {
         // 4. 生成回答(回调记录 token 用量)
         String answer = generationService.generate(prompt,
                 (p, c) -> tokenUsageService.recordChat(userId, p, c));
+        String safeAnswer = answer == null ? "" : answer;
 
         // 5. 保存本轮对话到历史 + 写入长期记忆(问题+回答摘要,供跨会话召回)
         historyService.append(userId, "user", question);
-        historyService.append(userId, "assistant", answer);
+        historyService.append(userId, "assistant", safeAnswer);
         String memoryContent = "用户问过：" + question + "\n回答要点：" +
-                (answer.length() > 100 ? answer.substring(0, 100) : answer);
+                (safeAnswer.length() > 100 ? safeAnswer.substring(0, 100) : safeAnswer);
         longTermMemoryService.remember(userId, memoryContent);
 
         // 6. 返回回答 + 引用来源(供前端展示"回答出自哪些资料")
-        return new ChatResponse(answer, searchResults);
+        return new ChatResponse(safeAnswer, searchResults);
     }
 
     /**

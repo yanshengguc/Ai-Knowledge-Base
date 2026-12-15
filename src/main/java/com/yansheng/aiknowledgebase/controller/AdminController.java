@@ -54,14 +54,14 @@ public class AdminController {
     /** 改角色(body: { "role": "admin" | "user" }) */
     @PatchMapping("/users/{id}/role")
     public Result<Void> updateUserRole(@PathVariable long id, @RequestBody AdminRoleUpdateDTO dto) {
-        adminService.updateUserRole(id, dto.getRole());
+        adminService.updateUserRole(id, dto == null ? null : dto.getRole());
         return Result.success();
     }
 
     /** 重置密码(body: { "password": "..." }) */
     @PutMapping("/users/{id}/password")
     public Result<Void> resetUserPassword(@PathVariable long id, @RequestBody AdminPasswordResetDTO dto) {
-        adminService.resetUserPassword(id, dto.getPassword());
+        adminService.resetUserPassword(id, dto == null ? null : dto.getPassword());
         return Result.success();
     }
 

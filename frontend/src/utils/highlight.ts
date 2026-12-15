@@ -17,18 +17,45 @@ export function splitByQuery(text: string, query: string): HighlightSegment[] {
   if (!text) return []
   const q = query.trim()
   if (!q) return [{ text, hit: false }]
-  const hay = text.toLowerCase()
   const needle = q.toLowerCase()
-  const out: HighlightSegment[] = []
-  let from = 0
-  let idx = hay.indexOf(needle, from)
-  if (idx < 0) return [{ text, hit: false }]
-  while (idx >= 0) {
-    if (idx > from) out.push({ text: text.slice(from, idx), hit: false })
-    out.push({ text: text.slice(idx, idx + q.length), hit: true })
-    from = idx + q.length
-    idx = hay.indexOf(needle, from)
+  if (!needle) return [{ text, hit: false }]
+
+  // 逐字符构建 lowercase 字符串与原文 UTF-16 索引映射，避免 İ -> i\u0307 等大小写展开导致切片错位
+  const origStart: number[] = []
+  const origEnd: number[] = []
+  let hay = ''
+  for (let i = 0; i < text.length; ) {
+    const cp = text.codePointAt(i)
+    const step = cp !== undefined && cp > 0xffff ? 2 : 1
+    const lower = text.slice(i, i + step).toLowerCase()
+    for (let k = 0; k < lower.length; k++) {
+      origStart.push(i)
+      origEnd.push(i + step)
+    }
+    hay += lower
+    i += step
   }
-  if (from < text.length) out.push({ text: text.slice(from), hit: false })
-  return out
+
+  let hayFrom = 0
+  let idx = hay.indexOf(needle, hayFrom)
+  if (idx < 0) return [{ text, hit: false }]
+
+  const out: HighlightSegment[] = []
+  let origFrom = 0
+  while (idx >= 0) {
+    const hitStart = origStart[idx]
+    const hitEnd = origEnd[idx + needle.length - 1]
+    if (hitStart < origFrom) {
+      hayFrom = idx + 1
+      idx = hay.indexOf(needle, hayFrom)
+      continue
+    }
+    if (hitStart > origFrom) out.push({ text: text.slice(origFrom, hitStart), hit: false })
+    out.push({ text: text.slice(hitStart, hitEnd), hit: true })
+    origFrom = hitEnd
+    hayFrom = idx + needle.length
+    idx = hay.indexOf(needle, hayFrom)
+  }
+  if (origFrom < text.length) out.push({ text: text.slice(origFrom), hit: false })
+  return out.length ? out : [{ text, hit: false }]
 }

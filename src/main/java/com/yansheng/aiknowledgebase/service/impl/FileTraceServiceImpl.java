@@ -53,6 +53,9 @@ public class FileTraceServiceImpl implements FileTraceService {
     @Override
     public String execute(Map<String, Object> params) {
         log.info(">>> file_trace被调用,参数: {}", params);
+        if (params == null) {
+            throw new BusinessException("缺少参数fileId");
+        }
         Object rawId = params.get("fileId");
         if (rawId == null) {
             throw new BusinessException("缺少参数fileId");

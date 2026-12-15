@@ -95,6 +95,9 @@ public class WebSearchTool implements Tool {
             throw new BusinessException("联网搜索未配置:请在环境变量或 .env 中设置 BOCHA_API_KEY(博查开放平台 open.bochaai.com 免费领取)");
         }
 
+        if (params == null) {
+            throw new BusinessException("缺少参数query");
+        }
         Object rawQuery = params.get("query");
         if (rawQuery == null || rawQuery.toString().isBlank()) {
             throw new BusinessException("缺少参数query");
@@ -105,7 +108,10 @@ public class WebSearchTool implements Tool {
         Object rawCount = params.get("count");
         if (rawCount != null) {
             try {
-                count = Math.min(Integer.parseInt(rawCount.toString()), MAX_COUNT);
+                int parsed = Integer.parseInt(rawCount.toString());
+                if (parsed > 0) {
+                    count = Math.min(parsed, MAX_COUNT);
+                }
             } catch (NumberFormatException ignored) {
                 // 非数字参数用默认值
             }
@@ -122,7 +128,7 @@ public class WebSearchTool implements Tool {
         }
     }
 
-    private String callBocha(String query, int count) throws Exception {
+    protected String callBocha(String query, int count) throws Exception {
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("query", query);
         body.put("summary", true);

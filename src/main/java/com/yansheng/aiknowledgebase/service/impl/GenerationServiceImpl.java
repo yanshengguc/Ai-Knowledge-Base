@@ -94,6 +94,11 @@ public class GenerationServiceImpl implements GenerationService {
                 if (response != null && response.getMetadata() != null) {
                     reportUsage(response.getMetadata().getUsage(), onUsage);
                 }
+                if (response == null || response.getResult() == null
+                        || response.getResult().getOutput() == null
+                        || response.getResult().getOutput().getText() == null) {
+                    return "";
+                }
                 return response.getResult().getOutput().getText();
             }, MAX_RETRIES);
         } catch (RetryExhaustedException | NonRetryableException e) {

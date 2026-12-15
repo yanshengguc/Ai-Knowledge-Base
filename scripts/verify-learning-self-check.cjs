@@ -129,6 +129,10 @@ async function main() {
     assert.equal(await authPage.locator('.chapter-self-check').getByRole('button', { name: '查看依据原文', exact: true }).count(), 0)
     assert.deepEqual(authState.requests, [11], 'account switch must not automatically generate a new question')
     authState.responses.push({ data: response(11, '新账号主动生成的问题', '新账号参考解释') })
+    if (!await authPage.locator('.chapter-self-check').isVisible()) {
+      await authPage.locator('.outline-btn').click()
+      await selectChapter(authPage, 'JWT 认证')
+    }
     await generate(authPage)
     await authPage.getByText('新账号主动生成的问题', { exact: true }).waitFor()
     assert.deepEqual(authState.unexpected, [])

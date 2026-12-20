@@ -21,6 +21,9 @@ public interface KnowledgeMapper {
     /** 按用户统计概况(一条 SQL 聚合,消除 N+1):knowledgeCount/fileCount/chunkCount */
     java.util.Map<String, Object> selectStatsByUserId(Long userId);
 
+    /** 按用户查询知识库条目目录(含各自文件数,供聊天上下文与 knowledge_stats 回答"有几本书/有哪些资料") */
+    List<java.util.Map<String, Object>> selectCatalogByUserId(@Param("userId") Long userId, @Param("limit") int limit);
+
     /** B-104 服务端分页:按用户 + 关键词(title/content) + 分类过滤计数 */
     long countPageByUserId(@Param("userId") Long userId, @Param("keyword") String keyword,
                            @Param("category") String category);

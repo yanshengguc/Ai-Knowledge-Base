@@ -53,10 +53,11 @@ public class KnowledgeStatsTool implements Tool {
 
     @Override
     public String getToolDescription() {
-        return "当用户想了解自己知识库的概况/统计信息时使用。例如:『我的知识库里有多少资料?』『我上传了几个文档?』『文件都处理成功了吗?』。"
+        return "当用户想了解自己知识库的概况/统计信息或有哪些书、几本书、哪些资料条目时使用。"
+                + "例如:『我的知识库里有几本书?』『有哪些资料/条目?』『我上传了几个文档?』『文件都处理成功了吗?』。"
                 + "输入:无参数。"
-                + "输出:知识库统计JSON(知识条目数、文件总数、切片总数、文件处理状态分布)。"
-                + "注意:① 若用户要找某主题的具体内容,应调用file_search而不是本工具;"
+                + "输出:知识库统计JSON(知识条目数、文件总数、切片总数、文件处理状态分布、以及各知识条目的名称/分类/文件数列表)。"
+                + "注意:① 若用户要找某主题的具体正文内容,应调用file_search而不是本工具;"
                 + "② 若用户要看某个文件详情/处理状态,应调用file_trace。";
     }
 
@@ -98,11 +99,29 @@ public class KnowledgeStatsTool implements Tool {
                     count == null ? 0 : ((Number) count).intValue());
         }
 
+        List<Map<String, Object>> catalogRows = knowledgeMapper.selectCatalogByUserId(userId, 50);
+        List<Map<String, Object>> items = new java.util.ArrayList<>();
+        if (catalogRows != null) {
+            for (Map<String, Object> row : catalogRows) {
+                if (row == null) {
+                    continue;
+                }
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("id", row.get("id"));
+                item.put("title", row.get("title") == null ? "" : String.valueOf(row.get("title")));
+                item.put("category", row.get("category") == null ? "" : String.valueOf(row.get("category")));
+                Object fc = row.get("fileCount");
+                item.put("fileCount", fc instanceof Number ? ((Number) fc).intValue() : 0);
+                items.add(item);
+            }
+        }
+
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("knowledgeCount", counts.getOrDefault("knowledgeCount", 0));
         result.put("fileCount", counts.getOrDefault("fileCount", 0));
         result.put("chunkCount", counts.getOrDefault("chunkCount", 0));
         result.put("statusSummary", statusSummary);
+        result.put("items", items);
 
         try {
             return objectMapper.writeValueAsString(result);

@@ -39,6 +39,12 @@ public class GlobalExceptionHandler {
         return Result.error("参数格式不正确");
     }
 
+    /** 客户端在 SSE 流式传输期间主动取消或跳转页面导致底层连接关闭，属正常行为，静默忽略 */
+    @ExceptionHandler(org.springframework.web.context.request.async.AsyncRequestNotUsableException.class)
+    public void handleAsyncNotUsable(org.springframework.web.context.request.async.AsyncRequestNotUsableException e){
+        log.debug("异步/SSE响应连接已关闭: {}", e.getMessage());
+    }
+
     @ExceptionHandler(Exception.class)
     public Result handleException(Exception e){
 

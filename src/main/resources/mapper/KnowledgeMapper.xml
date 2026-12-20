@@ -104,6 +104,21 @@ DELETE FROM  knowledge
          WHERE f.user_id = #{userId}) AS chunkCount
     </select>
 
+    <!-- 按用户查询知识库条目目录及各自文件数(按 user_id 严格隔离) -->
+    <select id="selectCatalogByUserId" resultType="java.util.HashMap">
+        SELECT
+            k.id AS id,
+            k.title AS title,
+            k.category AS category,
+            COUNT(f.id) AS fileCount
+        FROM knowledge k
+        LEFT JOIN knowledge_file f ON f.knowledge_id = k.id AND f.user_id = #{userId}
+        WHERE k.user_id = #{userId}
+        GROUP BY k.id, k.title, k.category
+        ORDER BY k.id
+        LIMIT #{limit}
+    </select>
+
     <!-- B-104 服务端分页过滤条件:关键词命中 title 或 content;分类精确匹配 -->
     <sql id="knowledgePageFilter">
         <where>

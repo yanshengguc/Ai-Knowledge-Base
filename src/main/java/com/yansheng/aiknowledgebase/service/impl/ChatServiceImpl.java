@@ -33,6 +33,7 @@ public class ChatServiceImpl implements ChatService {
     private final LongTermMemoryService longTermMemoryService;
     private final TokenUsageService tokenUsageService;
     private final FunctionCallingService functionCallingService;
+    private com.yansheng.aiknowledgebase.mapper.KnowledgeMapper knowledgeMapper;
 
     public ChatServiceImpl(RetrievalService retrievalService,
                            PromptService promptService,
@@ -52,6 +53,11 @@ public class ChatServiceImpl implements ChatService {
         this.functionCallingService = functionCallingService;
     }
 
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setKnowledgeMapper(com.yansheng.aiknowledgebase.mapper.KnowledgeMapper knowledgeMapper) {
+        this.knowledgeMapper = knowledgeMapper;
+    }
+
     @Override
     public ChatResponse ask(Long userId, String question) {
         return ask(userId, question, false);
@@ -66,7 +72,7 @@ public class ChatServiceImpl implements ChatService {
         List<Map<String, String>> history = historyService.getHistory(userId);
 
         // 3. 拼接带历史的 Prompt(可选:附加联网搜索结果,用户显式授权)
-        String prompt = promptService.buildChatPrompt(question, searchResults, history);
+        String prompt = prependKnowledgeCatalog(userId, promptService.buildChatPrompt(question, searchResults, history));
         if (enableWebSearch) {
             prompt = appendWebSearchContext(prompt, question);
         }
@@ -237,8 +243,57 @@ public class ChatServiceImpl implements ChatService {
         run.checkActive();
         List<String> memories = longTermMemoryService.recall(userId, question, 3);
         run.checkActive();
-        String prompt = promptService.buildChatPrompt(question, searchResults, history, memories);
+        String prompt = prependKnowledgeCatalog(userId, promptService.buildChatPrompt(question, searchResults, history, memories));
         return new ChatContext(searchResults, prompt);
+    }
+
+    /**
+     * 注入当前用户的轻量知识库目录(按 userId 严格隔离,上限 30 条):
+     * 解决"有几本书/有哪些资料"这类全局概况问题在切片级向量检索中无法命中正文切片的盲区。
+     */
+    private String prependKnowledgeCatalog(Long userId, String prompt) {
+        if (knowledgeMapper == null || userId == null || userId <= 0) {
+            return prompt;
+        }
+        try {
+            List<Map<String, Object>> rows = knowledgeMapper.selectCatalogByUserId(userId, 30);
+            Map<String, Object> stats = knowledgeMapper.selectStatsByUserId(userId);
+            long totalKnowledge = stats != null && stats.get("knowledgeCount") instanceof Number n
+                    ? n.longValue() : (rows == null ? 0L : rows.size());
+            long totalFiles = stats != null && stats.get("fileCount") instanceof Number n
+                    ? n.longValue() : 0L;
+
+            StringBuilder catalog = new StringBuilder();
+            catalog.append("【当前用户知识库目录】\n");
+            if (totalKnowledge == 0 || rows == null || rows.isEmpty()) {
+                catalog.append("当前账号知识库为空（共 0 个知识库条目、0 份文件）。\n\n");
+                return catalog + prompt;
+            }
+            catalog.append("当前账号共有 ").append(totalKnowledge)
+                    .append(" 个知识库条目（共 ").append(totalFiles).append(" 份文件）：\n");
+            int idx = 1;
+            for (Map<String, Object> row : rows) {
+                if (row == null) continue;
+                String title = row.get("title") == null ? "未命名" : String.valueOf(row.get("title")).trim();
+                String category = row.get("category") == null ? "" : String.valueOf(row.get("category")).trim();
+                int fc = row.get("fileCount") instanceof Number n ? n.intValue() : 0;
+                catalog.append(idx++).append(". ").append(title);
+                if (!category.isEmpty()) {
+                    catalog.append("（分类：").append(category).append("，").append(fc).append(" 份文件）");
+                } else {
+                    catalog.append("（").append(fc).append(" 份文件）");
+                }
+                catalog.append("\n");
+            }
+            if (totalKnowledge > rows.size()) {
+                catalog.append("…其余条目已省略（总计 ").append(totalKnowledge).append(" 个知识库条目）。\n");
+            }
+            catalog.append("（当用户询问知识库有几本书、有哪些书/资料或概况时，直接依据以上目录如实回答；具体章节正文内容仍以【参考资料】为准。）\n\n");
+            return catalog + prompt;
+        } catch (Exception e) {
+            log.warn("加载用户知识库目录失败,降级跳过目录注入: userId={}, err={}", userId, e.getMessage());
+            return prompt;
+        }
     }
 
     /** 聊天前置上下文的轻量载体:仅承载调用点后续真正用到的检索结果与 Prompt。 */

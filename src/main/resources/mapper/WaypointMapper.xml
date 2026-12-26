@@ -1,0 +1,119 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper
+        PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yansheng.aiknowledgebase.mapper.WaypointMapper">
+
+    <select id="schemaAvailable" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = DATABASE()
+              AND table_name = 'knowledge_waypoint'
+              AND engine = 'InnoDB'
+        )
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="wp.id">
+        INSERT INTO knowledge_waypoint (
+            user_id, knowledge_id, file_id, title, excerpt, note, tag, target_waypoint_id, sort_order
+        )
+        SELECT
+            #{wp.userId}, f.knowledge_id, f.id, #{wp.title}, #{wp.excerpt}, #{wp.note}, #{wp.tag},
+            #{wp.targetWaypointId}, #{wp.sortOrder}
+        FROM knowledge_file f
+        JOIN knowledge k ON k.id = f.knowledge_id
+        WHERE f.id = #{wp.fileId} AND k.user_id = #{wp.userId}
+    </insert>
+
+    <sql id="waypointSelect">
+        SELECT
+            w.id,
+            w.knowledge_id AS knowledgeId,
+            k.title AS knowledgeTitle,
+            w.file_id AS fileId,
+            f.file_name AS fileName,
+            w.title,
+            w.excerpt,
+            w.note,
+            w.tag,
+            w.target_waypoint_id AS targetWaypointId,
+            tw.title AS targetTitle,
+            tw.file_id AS targetFileId,
+            tf.file_name AS targetFileName,
+            tw.excerpt AS targetExcerpt,
+            w.sort_order AS sortOrder,
+            w.created_at AS createdAt,
+            w.updated_at AS updatedAt
+        FROM knowledge_waypoint w
+        JOIN knowledge_file f ON f.id = w.file_id
+        JOIN knowledge k ON k.id = f.knowledge_id
+        LEFT JOIN knowledge_waypoint tw ON tw.id = w.target_waypoint_id AND tw.user_id = #{userId}
+        LEFT JOIN knowledge_file tf ON tf.id = tw.file_id
+    </sql>
+
+    <select id="selectOwnedById" resultType="com.yansheng.aiknowledgebase.vo.WaypointVO">
+        <include refid="waypointSelect"/>
+        WHERE w.id = #{id} AND w.user_id = #{userId} AND k.user_id = #{userId}
+    </select>
+
+    <select id="selectByUser" resultType="com.yansheng.aiknowledgebase.vo.WaypointVO">
+        <include refid="waypointSelect"/>
+        WHERE w.user_id = #{userId} AND k.user_id = #{userId}
+        <if test="fileId != null">
+            AND w.file_id = #{fileId}
+        </if>
+        <if test="knowledgeId != null">
+            AND w.knowledge_id = #{knowledgeId}
+        </if>
+        <if test="tag != null and tag != ''">
+            AND w.tag = #{tag}
+        </if>
+        <if test="keyword != null and keyword != ''">
+            AND (
+                w.title LIKE CONCAT('%', #{keyword}, '%')
+                OR w.excerpt LIKE CONCAT('%', #{keyword}, '%')
+                OR IFNULL(w.note, '') LIKE CONCAT('%', #{keyword}, '%')
+                OR f.file_name LIKE CONCAT('%', #{keyword}, '%')
+                OR k.title LIKE CONCAT('%', #{keyword}, '%')
+            )
+        </if>
+        ORDER BY w.sort_order ASC, w.updated_at DESC, w.id DESC
+        LIMIT 200
+    </select>
+
+    <update id="updateOwned">
+        UPDATE knowledge_waypoint w
+        JOIN knowledge_file f ON f.id = w.file_id
+        JOIN knowledge k ON k.id = f.knowledge_id
+        SET
+            w.title = #{wp.title},
+            w.note = #{wp.note},
+            w.tag = #{wp.tag},
+            w.target_waypoint_id = #{wp.targetWaypointId}
+        WHERE w.id = #{wp.id} AND w.user_id = #{userId} AND k.user_id = #{userId}
+    </update>
+
+    <delete id="deleteOwned">
+        DELETE w FROM knowledge_waypoint w
+        JOIN knowledge_file f ON f.id = w.file_id
+        JOIN knowledge k ON k.id = f.knowledge_id
+        WHERE w.id = #{id} AND w.user_id = #{userId} AND k.user_id = #{userId}
+    </delete>
+
+    <select id="countByFileForUser" resultType="java.util.HashMap">
+        SELECT w.file_id AS fileId, COUNT(*) AS cnt
+        FROM knowledge_waypoint w
+        JOIN knowledge_file f ON f.id = w.file_id
+        JOIN knowledge k ON k.id = f.knowledge_id
+        WHERE w.user_id = #{userId} AND k.user_id = #{userId}
+        GROUP BY w.file_id
+    </select>
+
+    <select id="countByKnowledgeForUser" resultType="java.util.HashMap">
+        SELECT w.knowledge_id AS knowledgeId, COUNT(*) AS cnt
+        FROM knowledge_waypoint w
+        JOIN knowledge k ON k.id = w.knowledge_id
+        WHERE w.user_id = #{userId} AND k.user_id = #{userId}
+        GROUP BY w.knowledge_id
+    </select>
+</mapper>

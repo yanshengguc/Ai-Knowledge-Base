@@ -24,11 +24,17 @@ public class GraphVO {
         /** knowledge | file */
         private String type;
         private String name;
-        /** 所属知识条目 id(前端按 group 配色,Obsidian 文件夹分色) */
+        /** 所属知识条目 id(前端按 group 配色) */
         private Long group;
         private String status;
         private String fileType;
         private String category;
+        /** 任务书掌握态: unexplored | in_progress | due | mastered */
+        private String questState;
+        private Integer recordCount;
+        private Integer answeredCount;
+        private Integer dueCount;
+        private Integer waypointCount;
     }
 
     @Getter
@@ -36,9 +42,17 @@ public class GraphVO {
     public static class EdgeVO {
         private String source;
         private String target;
-        /** structure(归属) | similar(向量相似) */
+        /** structure(归属) | similar(向量相似) | waypoint(自定义跳转链) */
         private String type;
-        /** similar 边 = 余弦相似度(0~1);structure 边恒为 1.0 */
+        /** similar 边 = 余弦相似度(0~1);structure/waypoint 边恒为 1.0 */
         private double weight;
+        /** 可选连线标签(自定义跳转链展示 "锚点A → 锚点B") */
+        private String label;
+        private Long sourceWaypointId;
+        private Long targetWaypointId;
+        private String sourceTitle;
+        private String sourceExcerpt;
+        private String targetTitle;
+        private String targetExcerpt;
     }
 }

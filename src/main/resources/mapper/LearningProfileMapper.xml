@@ -1,0 +1,233 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.yansheng.aiknowledgebase.mapper.LearningProfileMapper">
+
+    <select id="attemptSchemaAvailable" resultType="boolean">
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = DATABASE() AND table_name = 'learning_answer_attempt'
+        )
+        AND (SELECT COUNT(*) FROM information_schema.columns
+             WHERE table_schema = DATABASE() AND table_name = 'learning_answer_attempt'
+               AND column_name IN ('id', 'record_id', 'answered_at')) = 3
+    </select>
+
+    <select id="selectOwnedBooks" resultType="com.yansheng.aiknowledgebase.vo.LearningProfileVO$BookStatVO">
+        SELECT
+            k.id AS knowledgeId,
+            k.title AS title,
+            k.category AS category,
+            0 AS recordCount,
+            0 AS answeredCount,
+            0 AS masteredCount,
+            0 AS dueCount,
+            0 AS weakCount,
+            0.0 AS masteryRate
+        FROM knowledge k
+        WHERE k.user_id = #{userId}
+        ORDER BY k.id ASC
+    </select>
+
+    <sql id="ownedJoins">
+        JOIN knowledge_file kf ON kf.id = r.file_id
+        JOIN knowledge k ON k.id = kf.knowledge_id
+    </sql>
+
+    <sql id="ownedScope">
+        k.user_id = #{userId} AND kf.user_id = #{userId} AND r.user_id = #{userId}
+    </sql>
+
+    <sql id="profileRecordBase">
+        SELECT
+            r.id AS record_id,
+            k.id AS knowledge_id,
+            k.title AS knowledge_title,
+            r.file_id AS file_id,
+            kf.file_name AS file_name,
+            r.original_node_id AS original_node_id,
+            r.chapter_title AS chapter_title,
+            r.question AS question,
+            CASE WHEN r.answer IS NOT NULL AND r.answered_at IS NOT NULL THEN 1 ELSE 0 END AS is_answered,
+            COALESCE(r.answered_after_reveal, 0) AS answered_after_reveal,
+            <choose>
+                <when test="withAttempt">
+                    (SELECT COUNT(*) FROM learning_answer_attempt a WHERE a.record_id = r.id) AS attempt_count,
+                    GREATEST(r.answered_at, COALESCE(
+                        (SELECT MAX(a.answered_at) FROM learning_answer_attempt a WHERE a.record_id = r.id),
+                        r.answered_at)) AS last_answered_at,
+                </when>
+                <otherwise>
+                    0 AS attempt_count,
+                    r.answered_at AS last_answered_at,
+                </otherwise>
+            </choose>
+            <choose>
+                <when test="withSchedule">
+                    s.record_id AS schedule_record_id,
+                    s.next_review_at,
+                    s.updated_at AS schedule_updated_at,
+                    s.ease_factor,
+                    s.interval_days,
+                    s.last_rating
+                </when>
+                <otherwise>
+                    NULL AS schedule_record_id,
+                    NULL AS next_review_at,
+                    NULL AS schedule_updated_at,
+                    NULL AS ease_factor,
+                    NULL AS interval_days,
+                    NULL AS last_rating
+                </otherwise>
+            </choose>
+        FROM learning_record r
+        <include refid="ownedJoins"/>
+        <if test="withSchedule">
+            LEFT JOIN learning_review_schedule s ON s.record_id = r.id
+        </if>
+        WHERE <include refid="ownedScope"/>
+    </sql>
+
+    <sql id="profileRecordScored">
+        SELECT
+            q0.record_id,
+            q0.knowledge_id,
+            q0.knowledge_title,
+            q0.file_id,
+            q0.file_name,
+            q0.original_node_id,
+            q0.chapter_title,
+            q0.question,
+            q0.is_answered,
+            q0.answered_after_reveal,
+            q0.attempt_count,
+            q0.last_answered_at,
+            q0.ease_factor,
+            q0.interval_days,
+            q0.last_rating,
+            <choose>
+                <when test="withSchedule">
+                    CASE
+                        WHEN q0.schedule_record_id IS NOT NULL AND q0.schedule_updated_at &gt;= q0.last_answered_at
+                            THEN q0.next_review_at
+                        ELSE GREATEST(
+                            COALESCE(q0.next_review_at, DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR)),
+                            DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR))
+                    END AS effective_due_at,
+                    CASE
+                        WHEN q0.is_answered = 1
+                             AND (CASE
+                                      WHEN q0.schedule_record_id IS NOT NULL AND q0.schedule_updated_at &gt;= q0.last_answered_at
+                                          THEN q0.next_review_at
+                                      ELSE GREATEST(
+                                          COALESCE(q0.next_review_at, DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR)),
+                                          DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR))
+                                  END) &lt;= CURRENT_TIMESTAMP
+                            THEN 1
+                        ELSE 0
+                    END AS is_due
+                </when>
+                <otherwise>
+                    DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR) AS effective_due_at,
+                    CASE
+                        WHEN q0.is_answered = 1
+                             AND DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR) &lt;= CURRENT_TIMESTAMP
+                            THEN 1
+                        ELSE 0
+                    END AS is_due
+                </otherwise>
+            </choose>
+        FROM (
+            <include refid="profileRecordBase"/>
+        ) q0
+    </sql>
+
+    <select id="selectBookRecordStats" resultType="com.yansheng.aiknowledgebase.vo.LearningProfileVO$BookStatVO">
+        SELECT
+            q.knowledge_id AS knowledgeId,
+            COUNT(*) AS recordCount,
+            SUM(CASE WHEN q.is_answered = 1 THEN 1 ELSE 0 END) AS answeredCount,
+            SUM(CASE
+                    WHEN q.is_answered = 1
+                         AND q.is_due = 0
+                         AND (q.answered_after_reveal = 0 OR q.attempt_count &gt; 0)
+                         <if test="withSchedule">
+                         AND COALESCE(q.last_rating, '') NOT IN ('again', 'hard')
+                         AND COALESCE(q.ease_factor, 2.50) &gt;= 2.20
+                         </if>
+                    THEN 1 ELSE 0
+                END) AS masteredCount,
+            SUM(CASE WHEN q.is_due = 1 THEN 1 ELSE 0 END) AS dueCount,
+            SUM(CASE
+                    WHEN q.is_answered = 1 AND (
+                        q.is_due = 1
+                        <if test="withSchedule">
+                        OR q.last_rating IN ('again', 'hard')
+                        OR q.ease_factor &lt; 2.20
+                        </if>
+                        OR q.answered_after_reveal = 1
+                    )
+                    THEN 1 ELSE 0
+                END) AS weakCount
+        FROM (
+            <include refid="profileRecordScored"/>
+        ) q
+        GROUP BY q.knowledge_id
+    </select>
+
+    <select id="selectWeakChapters" resultType="com.yansheng.aiknowledgebase.vo.LearningProfileVO$WeakChapterVO">
+        SELECT
+            w.record_id AS recordId,
+            w.knowledge_id AS knowledgeId,
+            w.knowledge_title AS knowledgeTitle,
+            w.file_id AS fileId,
+            w.file_name AS fileName,
+            w.original_node_id AS nodeId,
+            w.chapter_title AS chapterTitle,
+            w.question AS question,
+            w.reason AS reason,
+            w.ease_factor AS easeFactor,
+            w.interval_days AS intervalDays,
+            w.last_rating AS lastRating,
+            w.effective_due_at AS dueAt
+        FROM (
+            SELECT
+                q.*,
+                CASE
+                    WHEN q.is_due = 1 THEN 'due'
+                    <if test="withSchedule">
+                    WHEN q.last_rating = 'again' THEN 'rating_again'
+                    WHEN q.last_rating = 'hard' THEN 'rating_hard'
+                    WHEN q.ease_factor &lt; 2.20 THEN 'low_ease'
+                    </if>
+                    ELSE 'after_reveal'
+                END AS reason,
+                CASE
+                    WHEN q.is_due = 1 THEN 1
+                    <if test="withSchedule">
+                    WHEN q.last_rating = 'again' THEN 2
+                    WHEN q.last_rating = 'hard' THEN 3
+                    WHEN q.ease_factor &lt; 2.20 THEN 4
+                    </if>
+                    ELSE 5
+                END AS priority_rank
+            FROM (
+                <include refid="profileRecordScored"/>
+            ) q
+            WHERE q.is_answered = 1 AND (
+                q.is_due = 1
+                <if test="withSchedule">
+                OR q.last_rating IN ('again', 'hard')
+                OR q.ease_factor &lt; 2.20
+                </if>
+                OR q.answered_after_reveal = 1
+            )
+        ) w
+        ORDER BY w.priority_rank ASC,
+                 w.effective_due_at ASC,
+                 COALESCE(w.ease_factor, 2.50) ASC,
+                 w.last_answered_at DESC,
+                 w.record_id DESC
+        LIMIT 8
+    </select>
+
+</mapper>

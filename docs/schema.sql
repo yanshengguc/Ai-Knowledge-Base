@@ -146,3 +146,6 @@ CREATE TABLE IF NOT EXISTS learning_record (
 -- independently AFTER the learning_record migration on existing installations.
 -- The child-table definition is intentionally kept in that standalone migration;
 -- this first-time bootstrap contains a non-repeatable FULLTEXT step and is not a migration runner.
+
+-- SM-2 spaced repetition review schedules: apply docs/migrations/20261223-learning-review-schedule.sql
+-- independently AFTER the learning_record migration on existing installations.

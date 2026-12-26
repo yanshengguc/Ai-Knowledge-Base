@@ -301,6 +301,9 @@ class DurableMemoryServiceTest {
    when(mapper.candidates(nullable(Long.class),anyBoolean(),anyInt())).thenAnswer(c->{Long user=c.getArgument(0);boolean only=c.getArgument(1);Comparator<MemoryEntity> order=Comparator.comparingInt((MemoryEntity row)->!only&&"DELETED".equals(row.getSyncState())?1:0).thenComparing(MemoryEntity::getUpdatedAt).thenComparing(MemoryEntity::getId);return rows.values().stream().filter(row->(user==null||user.equals(row.getUserId()))&&(only?row.getLiveMarker()==null:!"READY".equals(row.getSyncState()))).sorted(order).limit(c.<Integer>getArgument(2)).map(Store::copy).toList();});
    when(mapper.page(anyLong(),anyBoolean(),anyInt(),anyLong())).thenAnswer(c->{Long user=c.getArgument(0);boolean deleted=c.getArgument(1);return rows.values().stream().filter(row->user.equals(row.getUserId())&&(deleted||visible(row))).sorted(Comparator.comparing(MemoryEntity::getCreatedAt).thenComparing(MemoryEntity::getId)).skip(c.<Long>getArgument(3)).limit(c.<Integer>getArgument(2)).map(Store::copy).toList();});
    when(mapper.countPage(anyLong(),anyBoolean())).thenAnswer(c->rows.values().stream().filter(row->Objects.equals(c.getArgument(0),row.getUserId())&&(c.<Boolean>getArgument(1)||visible(row))).count());
+   when(mapper.pageSearch(anyLong(),anyBoolean(),anyString(),anyInt(),anyLong())).thenAnswer(c->{Long user=c.getArgument(0);String literal=unescapeLike(c.getArgument(2));return rows.values().stream().filter(row->user.equals(row.getUserId())&&visible(row)&&row.getContent().contains(literal)).sorted(Comparator.comparing(MemoryEntity::getCreatedAt).thenComparing(MemoryEntity::getId)).skip(c.<Long>getArgument(4)).limit(c.<Integer>getArgument(3)).map(Store::copy).toList();});
+   when(mapper.countPageSearch(anyLong(),anyBoolean(),anyString())).thenAnswer(c->{Long user=c.getArgument(0);String literal=unescapeLike(c.getArgument(2));return rows.values().stream().filter(row->user.equals(row.getUserId())&&visible(row)&&row.getContent().contains(literal)).count();});
+   when(mapper.updateContent(anyString(),anyLong(),anyString(),anyString())).thenAnswer(c->{MemoryEntity row=rows.get(c.getArgument(0));if(row==null||!Objects.equals(row.getUserId(),c.getArgument(1))||row.getLiveMarker()==null)return 0;String newHash=c.getArgument(3);boolean dup=rows.values().stream().anyMatch(other->!other.getId().equals(row.getId())&&Objects.equals(other.getUserId(),row.getUserId())&&other.getLiveMarker()!=null&&Objects.equals(other.getContentHash(),newHash));if(dup)throw new org.springframework.dao.DuplicateKeyException("uk_durable_live");row.setContent(c.getArgument(2));row.setContentHash(newHash);row.setSyncState("PENDING");row.setClaimToken(null);row.setClaimUntil(null);row.setAttemptCount(0);row.setLastError(null);row.setUpdatedAt(advance(row));return 1;});
    when(mapper.visibleReady(anyLong(),anyList())).thenAnswer(c->{Long user=c.getArgument(0);List<String> ids=c.getArgument(1);return rows.values().stream().filter(row->ids.contains(row.getId())&&user.equals(row.getUserId())&&visible(row)&&"READY".equals(row.getSyncState())&&users.contains(user)).map(Store::copy).toList();});
   }
   boolean claimMatches(MemoryEntity row,String token){return row!=null&&Objects.equals(token,row.getClaimToken())&&row.getClaimUntil()!=null&&row.getClaimUntil().isAfter(clock);}
@@ -310,5 +313,163 @@ class DurableMemoryServiceTest {
   boolean visible(MemoryEntity row){return row.getLiveMarker()!=null&&row.getContent()!=null&&(row.getExpiresAt()==null||row.getExpiresAt().isAfter(clock));}
   MemoryEntity seed(String id,Long user,String text,String state){MemoryEntity row=new MemoryEntity();row.setId(id);row.setUserId(user);row.setContent(text);row.setContentHash("f".repeat(64));row.setLiveMarker(1);row.setSyncState(state);row.setCreatedAt(tick());row.setUpdatedAt(clock);row.setAttemptCount(0);rows.put(id,row);return row;}
   static MemoryEntity copy(MemoryEntity row){if(row==null)return null;MemoryEntity copy=new MemoryEntity();BeanUtils.copyProperties(row,copy);return copy;}
+  static String unescapeLike(String escaped){StringBuilder sb=new StringBuilder();for(int i=0;i<escaped.length();i++){char c=escaped.charAt(i);if(c=='\\'&&i+1<escaped.length()){sb.append(escaped.charAt(++i));}else{sb.append(c);}}return sb.toString();}
+ }
+
+ @Test void statusIncludesDetailedConfigAndUnavailableReasons() {
+  try (Fixture f = new Fixture()) {
+   Map<String, Object> ok = f.service.status(1L);
+   assertEquals(true, ok.get("enabled"));
+   assertEquals(true, ok.get("available"));
+   assertNull(ok.get("reason"));
+   assertEquals(200, ok.get("maxLength"));
+   assertEquals(2, ok.get("maxPerUser"));
+   assertEquals(false, ok.get("governanceEnabled"));
+
+   f.store.present = false;
+   Map<String, Object> missing = f.service.status(1L);
+   assertEquals(true, missing.get("enabled"));
+   assertEquals(false, missing.get("available"));
+   assertEquals("table_missing", missing.get("reason"));
+
+   f.store.present = true;
+   var disabled = new DurableMemoryService(f.persistence, f.provider, f.embeddings, false, true, 0.92f, 500, 180, 200, 300);
+   Map<String, Object> off = disabled.status(1L);
+   assertEquals(false, off.get("enabled"));
+   assertEquals(false, off.get("available"));
+   assertEquals("disabled", off.get("reason"));
+   assertEquals(500, off.get("maxPerUser"));
+   assertEquals(true, off.get("governanceEnabled"));
+
+   var badConfig = new DurableMemoryService(f.persistence, f.provider, f.embeddings, true, true, 0.92f, 500, 180, 0, 300);
+   Map<String, Object> invalid = badConfig.status(1L);
+   assertEquals("config_invalid", invalid.get("reason"));
+   assertEquals(false, invalid.get("available"));
+  }
+ }
+
+ @Test void listReturnsDegradedEmptyPageWhenUnavailableAndEscapesLikeWildcards() {
+  try (Fixture f = new Fixture()) {
+   f.store.present = false;
+   var degraded = f.service.list(1L, 0, 500, false, null);
+   assertFalse(degraded.available());
+   assertEquals(1, degraded.page());
+   assertEquals(100, degraded.size());
+   assertEquals(0L, degraded.total());
+   assertTrue(degraded.list().isEmpty());
+
+   f.store.users.remove(1L);
+   assertEquals("用户不存在或已失效",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.list(1L, 1, 10, false, null)).getMessage());
+
+   f.store.users.add(1L);
+   f.store.present = true;
+   f.service.create(1L, "100%_literal\\path");
+   f.service.create(1L, "100X_literal_other");
+
+   var filtered = f.service.list(1L, 1, 10, false, "  100%_literal\\  ");
+   assertTrue(filtered.available());
+   assertEquals(1L, filtered.total());
+   assertEquals(1, filtered.list().size());
+   assertEquals("100%_literal\\path", filtered.list().get(0).content());
+   verify(f.store.mapper).pageSearch(1L, false, "100\\%\\_literal\\\\", 10, 0L);
+  }
+ }
+
+ @Test void createAndEditEnforceValidationOrderingIdempotencyDedupAndReindex() {
+  try (Fixture f = new Fixture()) {
+   when(f.provider.ensureAvailable(anyBoolean())).thenReturn(true);
+   when(f.provider.upsert(any(), any())).thenReturn(true);
+
+   assertEquals("记忆内容不能为空",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.create(1L, "   ")).getMessage());
+   assertEquals("记忆内容不能超过 200 字",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.create(1L, "x".repeat(201))).getMessage());
+
+   var created = f.service.create(1L, "  first memory  ");
+   assertEquals("first memory", created.content());
+   assertEquals("READY", created.state());
+   verify(f.embeddings, times(1)).embed("first memory");
+   verify(f.provider, times(1)).upsert(any(), any());
+
+   // Unchanged trimmed content is idempotent: no update or re-embedding.
+   clearInvocations(f.embeddings, f.provider, f.store.mapper);
+   var same = f.service.edit(1L, created.id(), " first memory ");
+   assertEquals("first memory", same.content());
+   assertEquals("READY", same.state());
+   verifyNoInteractions(f.embeddings, f.provider);
+   verify(f.store.mapper, never()).updateContent(anyString(), anyLong(), anyString(), anyString());
+
+   // Editing clears old claim_token, resets PENDING, and re-embeds + upserts with the same id.
+   f.store.rows.get(created.id()).setClaimToken("stale-lease-token");
+   f.store.rows.get(created.id()).setClaimUntil(f.store.clock.plusSeconds(120));
+   var updated = f.service.edit(1L, created.id(), "  edited memory  ");
+   assertEquals(created.id(), updated.id());
+   assertEquals("edited memory", updated.content());
+   assertEquals("READY", updated.state());
+   assertNull(f.store.rows.get(created.id()).getClaimToken());
+   verify(f.embeddings, times(1)).embed("edited memory");
+   verify(f.provider, times(1)).upsert(argThat(r -> created.id().equals(r.getId())), any());
+
+   // Duplicate content against another live record is rejected.
+   var second = f.service.create(1L, "second memory");
+   assertEquals("已存在相同内容的记忆",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.edit(1L, second.id(), "edited memory")).getMessage());
+
+   // Cross-user edit is rejected.
+   assertEquals("记忆不存在或无权访问",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.edit(2L, created.id(), "hijack")).getMessage());
+
+   // Order: requireAvailable -> isValidMemoryId -> content validation.
+   clearInvocations(f.store.mapper);
+   for (String badId : new String[]{"测试", "id-🚀", "   ", "a".repeat(37)}) {
+    assertEquals("记忆不存在或无权访问",
+            assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                    () -> f.service.edit(1L, badId, "")).getMessage());
+   }
+   verify(f.store.mapper, never()).lockRecord(any());
+
+   assertEquals("记忆内容不能为空",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.edit(1L, created.id(), "   ")).getMessage());
+
+   f.store.present = false;
+   assertEquals("记忆持久化暂不可用",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.edit(1L, "测试", "")).getMessage());
+
+   f.store.users.remove(1L);
+   assertEquals("用户不存在或已失效",
+           assertThrows(com.yansheng.aiknowledgebase.exception.BusinessException.class,
+                   () -> f.service.edit(1L, "测试", "")).getMessage());
+  }
+ }
+
+ @Test void parsedMemoryMapperEnforcesLikeEscapeAndNoUnsafeInterpolation() throws Exception {
+  var configuration = new org.apache.ibatis.session.Configuration();
+  try (var xml = org.apache.ibatis.io.Resources.getResourceAsStream("mapper/MemoryMapper.xml")) {
+   new org.apache.ibatis.builder.xml.XMLMapperBuilder(xml, configuration, "mapper/MemoryMapper.xml",
+           configuration.getSqlFragments()).parse();
+  }
+  String xmlSource = java.nio.file.Files.readString(java.nio.file.Path.of("src/main/resources/mapper/MemoryMapper.xml"));
+  assertFalse(xmlSource.contains("${"), "MemoryMapper.xml must never use ${} interpolation");
+
+  Map<String, Object> params = Map.of("userId", 1L, "includeDeleted", false, "query", "a\\%b", "limit", 10, "offset", 0L);
+  String searchSql = configuration.getMappedStatement("com.yansheng.aiknowledgebase.mapper.MemoryMapper.pageSearch")
+          .getBoundSql(params).getSql().replaceAll("\\s+", " ");
+  assertTrue(searchSql.contains("LIKE CONCAT('%', ?, '%') ESCAPE '\\\\'"), searchSql);
+  assertTrue(searchSql.contains("user_id=?"), searchSql);
+
+  String updateSql = configuration.getMappedStatement("com.yansheng.aiknowledgebase.mapper.MemoryMapper.updateContent")
+          .getBoundSql(Map.of("id", "id", "userId", 1L, "content", "c", "hash", "h"))
+          .getSql().replaceAll("\\s+", " ");
+  assertTrue(updateSql.contains("sync_state='PENDING'"), updateSql);
+  assertTrue(updateSql.contains("claim_token=NULL"), updateSql);
+  assertTrue(updateSql.contains("WHERE id=? AND user_id=? AND live_marker=1"), updateSql);
  }
 }

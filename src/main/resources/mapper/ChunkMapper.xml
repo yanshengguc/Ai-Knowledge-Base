@@ -82,6 +82,26 @@
         LIMIT #{limit}
     </select>
 
+    <!-- 限定文件范围的 BM25 全文检索:严格限定在已校验的 fileIds 内 -->
+    <select id="selectByFullTextInFiles"
+            resultType="com.yansheng.aiknowledgebase.entity.SearchResult">
+        SELECT c.id AS chunkId,
+               c.file_id AS fileId,
+               c.content AS content,
+               c.chunk_index AS chunkIndex,
+               MATCH(c.content) AGAINST (#{query} IN NATURAL LANGUAGE MODE) AS score
+        FROM knowledge_chunk c
+        JOIN knowledge_file f ON c.file_id = f.id
+        WHERE f.user_id = #{userId}
+          AND c.file_id IN
+        <foreach collection="fileIds" item="fid" open="(" separator="," close=")">
+            #{fid}
+        </foreach>
+          AND MATCH(c.content) AGAINST (#{query} IN NATURAL LANGUAGE MODE) > 0
+        ORDER BY score DESC
+        LIMIT #{limit}
+    </select>
+
     <!-- B-114 Phase2 树路由补召回:按 chunkId 点查,经 knowledge 归属校验属于该用户 -->
     <select id="selectSearchResultsByIds"
             resultType="com.yansheng.aiknowledgebase.entity.SearchResult">
@@ -98,5 +118,31 @@
         <foreach collection="ids" item="id" open="(" separator="," close=")">
             #{id}
         </foreach>
+    </select>
+
+    <!-- P1-3 父子上下文回填:按 (file_id, chunk_index) 批量查询当前用户归属相邻切片 -->
+    <select id="selectByFileChunkPairs"
+            resultType="com.yansheng.aiknowledgebase.entity.ChunkEntity">
+        SELECT c.id,
+               c.file_id,
+               c.chunk_index,
+               c.content
+        FROM knowledge_chunk c
+        JOIN knowledge_file f ON c.file_id = f.id
+        JOIN knowledge k ON f.knowledge_id = k.id
+        WHERE f.user_id = #{userId}
+          AND k.user_id = #{userId}
+          AND
+        <choose>
+            <when test="pairs != null and !pairs.isEmpty()">
+                (c.file_id, c.chunk_index) IN
+                <foreach collection="pairs" item="pair" open="(" separator="," close=")">
+                    (#{pair.fileId}, #{pair.chunkIndex})
+                </foreach>
+            </when>
+            <otherwise>
+                1 = 0
+            </otherwise>
+        </choose>
     </select>
 </mapper>

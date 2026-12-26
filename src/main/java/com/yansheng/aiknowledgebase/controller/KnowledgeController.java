@@ -4,12 +4,16 @@ import com.yansheng.aiknowledgebase.common.Result;
 import com.yansheng.aiknowledgebase.dto.KnowledgeAddDTO;
 import com.yansheng.aiknowledgebase.dto.KnowledgeUpdateDTO;
 import com.yansheng.aiknowledgebase.dto.NoteDTO;
+import com.yansheng.aiknowledgebase.dto.UrlImportDTO;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.KnowledgeService;
+import com.yansheng.aiknowledgebase.service.UrlImportService;
 import com.yansheng.aiknowledgebase.vo.KnowledgeDetailVO;
 import com.yansheng.aiknowledgebase.vo.KnowledgePageVO;
 import com.yansheng.aiknowledgebase.vo.KnowledgeVO;
+import com.yansheng.aiknowledgebase.vo.UrlImportResultVO;
 import jakarta.validation.Valid;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -19,9 +23,15 @@ import java.util.List;
 public class KnowledgeController {
 
     private final KnowledgeService knowledgeService;
+    private UrlImportService urlImportService;
 
     public KnowledgeController(KnowledgeService knowledgeService) {
         this.knowledgeService = knowledgeService;
+    }
+
+    @Autowired(required = false)
+    public void setUrlImportService(UrlImportService urlImportService) {
+        this.urlImportService = urlImportService;
     }
 
     @GetMapping("/knowledge")
@@ -75,6 +85,22 @@ public class KnowledgeController {
         }
         knowledgeService.createNote(id, dto.getTitle(), dto.getContent(), dto.getSource());
         return Result.success();
+    }
+
+    /** 粘贴网页 URL 一键抓取正文并转为 Markdown 笔记入库 */
+    @PostMapping("/knowledge/{id}/import-url")
+    public Result<UrlImportResultVO> importUrl(@PathVariable Long id,
+                                               @Valid @RequestBody(required = false) UrlImportDTO dto) {
+        if (id == null || id <= 0) {
+            throw new BusinessException("知识库 ID 非法");
+        }
+        if (dto == null) {
+            throw new BusinessException("导入参数不能为空");
+        }
+        if (urlImportService == null) {
+            throw new BusinessException("URL 导入服务未启用");
+        }
+        return Result.success(urlImportService.importUrl(id, dto));
     }
 
     /** 一键导出当前用户全部知识 + 文件/笔记清单为 Markdown(数据主权) */

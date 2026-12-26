@@ -91,6 +91,18 @@
         SELECT id FROM knowledge_file WHERE user_id = #{userId}
     </select>
 
+    <select id="selectFileIdsByUserIdAndKnowledgeIds" resultType="java.lang.Long">
+        SELECT f.id
+        FROM knowledge_file f
+        JOIN knowledge k ON k.id = f.knowledge_id
+        WHERE f.user_id = #{userId}
+          AND k.user_id = #{userId}
+          AND f.knowledge_id IN
+        <foreach collection="knowledgeIds" item="kid" open="(" separator="," close=")">
+            #{kid}
+        </foreach>
+    </select>
+
     <select id="selectStatusSummaryByUserId" resultType="java.util.HashMap">
         SELECT status AS status, COUNT(*) AS count
         FROM knowledge_file

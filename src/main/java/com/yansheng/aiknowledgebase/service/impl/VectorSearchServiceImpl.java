@@ -7,6 +7,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import java.util.Map;
 import java.util.HashMap;
 import java.util.Objects;
+import java.util.Set;
 import com.yansheng.aiknowledgebase.service.EmbeddingService;
 import com.yansheng.aiknowledgebase.service.VectorSearchService;
 import com.yansheng.aiknowledgebase.service.VectorStoreService;
@@ -62,6 +63,29 @@ public class VectorSearchServiceImpl implements VectorSearchService {
         }
         // 用户拥有的文件范围 → filter 表达式,向量检索只在该范围内召回(多用户隔离)
         List<Long> fileIds = fileMapper.selectFileIdsByUserId(userId);
+        return searchWithinFileIds(query, topK, userId, fileIds, null);
+    }
+
+    @Override
+    public List<SearchResult> searchForUser(String query, int topK, Long userId, List<Long> scopedFileIds) {
+        if (userId == null) {
+            throw new IllegalArgumentException("userId不能为空");
+        }
+        if (scopedFileIds == null) {
+            return searchForUser(query, topK, userId);
+        }
+        List<Long> effectiveIds = scopedFileIds.stream()
+                .filter(Objects::nonNull)
+                .distinct()
+                .toList();
+        if (effectiveIds.isEmpty()) {
+            return List.of();
+        }
+        return searchWithinFileIds(query, topK, userId, effectiveIds, Set.copyOf(effectiveIds));
+    }
+
+    private List<SearchResult> searchWithinFileIds(String query, int topK, Long userId,
+                                                   List<Long> fileIds, Set<Long> scopedFileSet) {
         if (fileIds == null || fileIds.isEmpty()) {
             return new ArrayList<>();
         }
@@ -85,6 +109,8 @@ public class VectorSearchServiceImpl implements VectorSearchService {
             if (candidate == null || candidate.getChunkId() == null || candidate.getFileId() == null) continue;
             SearchResult row = byId.get(candidate.getChunkId());
             if (row == null || row.getContent() == null || !candidate.getFileId().equals(row.getFileId())) continue;
+            // 纵深防御:即使向量库 filter 忽略或回传越界条目,回表后再次严格校验属于本次限定文件集合
+            if (scopedFileSet != null && !scopedFileSet.contains(row.getFileId())) continue;
             SearchResult safe = new SearchResult(row.getFileId(), row.getChunkId(), row.getContent(), candidate.getScore());
             safe.setChunkIndex(row.getChunkIndex());
             verified.add(safe);

@@ -21,6 +21,10 @@ int updateStatus(@Param("id") Long id, @Param("status") String status, @Param("e
     /** 查询某用户拥有的全部文件 id(用于向量检索按用户隔离的 filter) */
     List<Long> selectFileIdsByUserId(Long userId);
 
+    /** 查询某用户在指定知识条目集合下的全部文件 id(用于限定书目检索隔离) */
+    List<Long> selectFileIdsByUserIdAndKnowledgeIds(@Param("userId") Long userId,
+                                                  @Param("knowledgeIds") List<Long> knowledgeIds);
+
     /** 取任意一条文件(测试防御式取数用,不依赖固定 id 的历史数据) */
     @org.apache.ibatis.annotations.Select("SELECT * FROM knowledge_file LIMIT 1")
     FileEntity selectFirstFile();

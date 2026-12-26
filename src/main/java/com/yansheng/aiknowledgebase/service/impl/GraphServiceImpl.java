@@ -7,11 +7,18 @@ import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.mapper.FileMapper;
 import com.yansheng.aiknowledgebase.mapper.KnowledgeMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningAttemptMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningRecordMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningReviewScheduleMapper;
+import com.yansheng.aiknowledgebase.mapper.WaypointMapper;
 import com.yansheng.aiknowledgebase.service.EmbeddingService;
 import com.yansheng.aiknowledgebase.service.GraphService;
 import com.yansheng.aiknowledgebase.utils.UserContext;
 import com.yansheng.aiknowledgebase.vo.GraphVO;
+import com.yansheng.aiknowledgebase.vo.WaypointVO;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -53,6 +60,10 @@ public class GraphServiceImpl implements GraphService {
     private final FileMapper fileMapper;
     private final ChunkMapper chunkMapper;
     private final EmbeddingService embeddingService;
+    private LearningRecordMapper learningRecordMapper;
+    private LearningAttemptMapper learningAttemptMapper;
+    private LearningReviewScheduleMapper learningReviewScheduleMapper;
+    private WaypointMapper waypointMapper;
 
     public GraphServiceImpl(KnowledgeMapper knowledgeMapper, FileMapper fileMapper,
                             ChunkMapper chunkMapper, EmbeddingService embeddingService) {
@@ -60,6 +71,26 @@ public class GraphServiceImpl implements GraphService {
         this.fileMapper = fileMapper;
         this.chunkMapper = chunkMapper;
         this.embeddingService = embeddingService;
+    }
+
+    @Autowired(required = false)
+    public void setLearningRecordMapper(LearningRecordMapper learningRecordMapper) {
+        this.learningRecordMapper = learningRecordMapper;
+    }
+
+    @Autowired(required = false)
+    public void setLearningAttemptMapper(LearningAttemptMapper learningAttemptMapper) {
+        this.learningAttemptMapper = learningAttemptMapper;
+    }
+
+    @Autowired(required = false)
+    public void setLearningReviewScheduleMapper(LearningReviewScheduleMapper learningReviewScheduleMapper) {
+        this.learningReviewScheduleMapper = learningReviewScheduleMapper;
+    }
+
+    @Autowired(required = false)
+    public void setWaypointMapper(WaypointMapper waypointMapper) {
+        this.waypointMapper = waypointMapper;
     }
 
     @Override
@@ -72,6 +103,25 @@ public class GraphServiceImpl implements GraphService {
         List<GraphVO.NodeVO> nodes = new ArrayList<>();
         List<GraphVO.EdgeVO> edges = new ArrayList<>();
         List<FileEntity> allFiles = new ArrayList<>();
+        Set<Long> ownedFileIds = new HashSet<>();
+
+        Map<Long, QuestStats> fileQuestStats = loadQuestStatsByFile(userId);
+        boolean waypointAvailable = isWaypointAvailable();
+        List<WaypointVO> waypoints = waypointAvailable ? loadUserWaypoints(userId) : List.of();
+        Map<Long, Integer> fileWaypointCounts = waypointAvailable
+                ? loadWaypointCountMap(() -> waypointMapper.countByFileForUser(userId), "fileId")
+                : null;
+        boolean usedFileCountQuery = fileWaypointCounts != null;
+        if (fileWaypointCounts == null) {
+            fileWaypointCounts = countWaypointsFromList(waypoints, WaypointVO::getFileId);
+        }
+        Map<Long, Integer> knowledgeWaypointCounts = waypointAvailable
+                ? loadWaypointCountMap(() -> waypointMapper.countByKnowledgeForUser(userId), "knowledgeId")
+                : null;
+        boolean usedKnowledgeCountQuery = knowledgeWaypointCounts != null;
+        if (knowledgeWaypointCounts == null) {
+            knowledgeWaypointCounts = countWaypointsFromList(waypoints, WaypointVO::getKnowledgeId);
+        }
 
         List<KnowledgeEntity> knowledges = knowledgeMapper.selectByUserId(userId);
         if (knowledges == null) {
@@ -86,6 +136,8 @@ public class GraphServiceImpl implements GraphService {
             kn.setCategory(k.getCategory());
             nodes.add(kn);
 
+            int kRecords = 0, kAnswered = 0, kDue = 0, kMastered = 0, kWaypoints = 0;
+
             List<FileEntity> files = fileMapper.selectFileByKnowledgeId(k.getId());
             if (files == null) {
                 files = List.of();
@@ -98,8 +150,26 @@ public class GraphServiceImpl implements GraphService {
                 fn.setGroup(k.getId());
                 fn.setStatus(f.getStatus());
                 fn.setFileType(f.getFileType());
+                QuestStats qs = fileQuestStats.get(f.getId());
+                int rec = qs == null ? 0 : qs.recordCount;
+                int ans = qs == null ? 0 : qs.answeredCount;
+                int due = qs == null ? 0 : qs.dueCount;
+                int mastered = qs == null ? 0 : qs.masteredCount;
+                int fileWaypoints = fileWaypointCounts.getOrDefault(f.getId(), 0);
+                fn.setRecordCount(rec);
+                fn.setAnsweredCount(ans);
+                fn.setDueCount(due);
+                fn.setQuestState(resolveQuestState(rec, mastered, due));
+                fn.setWaypointCount(fileWaypoints);
                 nodes.add(fn);
                 allFiles.add(f);
+                ownedFileIds.add(f.getId());
+
+                kRecords += rec;
+                kAnswered += ans;
+                kDue += due;
+                kMastered += mastered;
+                kWaypoints += fileWaypoints;
 
                 GraphVO.EdgeVO edge = new GraphVO.EdgeVO();
                 edge.setSource(kn.getId());
@@ -108,14 +178,206 @@ public class GraphServiceImpl implements GraphService {
                 edge.setWeight(1.0);
                 edges.add(edge);
             }
+            kn.setRecordCount(kRecords);
+            kn.setAnsweredCount(kAnswered);
+            kn.setDueCount(kDue);
+            kn.setQuestState(resolveQuestState(kRecords, kMastered, kDue));
+            kn.setWaypointCount(usedKnowledgeCountQuery
+                    ? knowledgeWaypointCounts.getOrDefault(k.getId(), 0)
+                    : (usedFileCountQuery ? kWaypoints : knowledgeWaypointCounts.getOrDefault(k.getId(), 0)));
         }
 
-        edges.addAll(buildSimilarEdges(allFiles));
+        // 修复:仅对非 FAILED/PROCESSING 的有效文件计算语义相似边，避免失败上传制造伪关联并浪费向量调用
+        List<FileEntity> embeddableFiles = allFiles.stream()
+                .filter(f -> f.getStatus() == null
+                        || (!"FAILED".equalsIgnoreCase(f.getStatus()) && !"PROCESSING".equalsIgnoreCase(f.getStatus())))
+                .toList();
+        edges.addAll(buildSimilarEdges(embeddableFiles));
+        edges.addAll(buildWaypointEdges(waypoints, ownedFileIds));
 
         GraphVO vo = new GraphVO();
         vo.setNodes(nodes);
         vo.setEdges(edges);
         return vo;
+    }
+
+    private record QuestStats(int recordCount, int answeredCount, int dueCount, int masteredCount) {}
+
+    private static String resolveQuestState(int recordCount, int masteredCount, int dueCount) {
+        if (recordCount <= 0) {
+            return "unexplored";
+        }
+        if (dueCount > 0) {
+            return "due";
+        }
+        if (masteredCount >= recordCount) {
+            return "mastered";
+        }
+        return "in_progress";
+    }
+
+    private Map<Long, QuestStats> loadQuestStatsByFile(Long userId) {
+        if (learningRecordMapper == null) {
+            return Map.of();
+        }
+        try {
+            if (!learningRecordMapper.schemaAvailable()) {
+                return Map.of();
+            }
+            if (learningAttemptMapper != null && !learningAttemptMapper.schemaAvailable()) {
+                return Map.of();
+            }
+            List<Map<String, Object>> rows = isReviewScheduleAvailable()
+                    ? learningRecordMapper.selectQuestProgressWithScheduleByUser(userId)
+                    : learningRecordMapper.selectQuestProgressByUser(userId);
+            if (rows == null || rows.isEmpty()) {
+                return Map.of();
+            }
+            Map<Long, QuestStats> map = new HashMap<>();
+            for (Map<String, Object> row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                Long fileId = toLong(row.get("fileId"));
+                if (fileId == null) {
+                    continue;
+                }
+                map.put(fileId, new QuestStats(
+                        toInt(row.get("recordCount")),
+                        toInt(row.get("answeredCount")),
+                        toInt(row.get("dueCount")),
+                        toInt(row.get("masteredCount"))
+                ));
+            }
+            return map;
+        } catch (DataAccessException e) {
+            log.warn("加载图谱任务书进度降级: {}", e.getClass().getSimpleName());
+            return Map.of();
+        }
+    }
+
+    private boolean isReviewScheduleAvailable() {
+        if (learningReviewScheduleMapper == null) {
+            return false;
+        }
+        try {
+            return learningReviewScheduleMapper.schemaAvailable();
+        } catch (DataAccessException e) {
+            log.warn("加载图谱 SM-2 调度降级为 24h 口径: {}", e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private boolean isWaypointAvailable() {
+        if (waypointMapper == null) {
+            return false;
+        }
+        try {
+            return waypointMapper.schemaAvailable();
+        } catch (DataAccessException e) {
+            log.warn("加载图谱自定义跳转点降级: {}", e.getClass().getSimpleName());
+            return false;
+        }
+    }
+
+    private List<WaypointVO> loadUserWaypoints(Long userId) {
+        try {
+            List<WaypointVO> list = waypointMapper.selectByUser(userId, null, null, null, null);
+            return list == null ? List.of() : list;
+        } catch (DataAccessException e) {
+            log.warn("加载图谱自定义跳转点降级: {}", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    private Map<Long, Integer> loadWaypointCountMap(
+            java.util.function.Supplier<List<Map<String, Object>>> supplier,
+            String idKey) {
+        try {
+            List<Map<String, Object>> rows = supplier.get();
+            if (rows == null || rows.isEmpty()) {
+                return null;
+            }
+            Map<Long, Integer> map = new HashMap<>();
+            for (Map<String, Object> row : rows) {
+                if (row == null) {
+                    continue;
+                }
+                Long id = toLong(row.get(idKey));
+                if (id != null) {
+                    map.put(id, toInt(row.get("cnt")));
+                }
+            }
+            return map;
+        } catch (DataAccessException e) {
+            log.warn("加载图谱跳转点计数降级: {}", e.getClass().getSimpleName());
+            return null;
+        }
+    }
+
+    private static Map<Long, Integer> countWaypointsFromList(
+            List<WaypointVO> waypoints,
+            java.util.function.Function<WaypointVO, Long> keyExtractor) {
+        Map<Long, Integer> counts = new HashMap<>();
+        for (WaypointVO wp : waypoints) {
+            if (wp == null) {
+                continue;
+            }
+            Long key = keyExtractor.apply(wp);
+            if (key != null) {
+                counts.merge(key, 1, Integer::sum);
+            }
+        }
+        return counts;
+    }
+
+    private List<GraphVO.EdgeVO> buildWaypointEdges(List<WaypointVO> waypoints, Set<Long> ownedFileIds) {
+        if (waypoints == null || waypoints.isEmpty()) {
+            return List.of();
+        }
+        List<GraphVO.EdgeVO> result = new ArrayList<>();
+        Set<String> seenPairs = new HashSet<>();
+        for (WaypointVO wp : waypoints) {
+            if (wp == null || wp.getFileId() == null || wp.getTargetFileId() == null) {
+                continue;
+            }
+            if (wp.getFileId().equals(wp.getTargetFileId())) {
+                continue;
+            }
+            if (!ownedFileIds.contains(wp.getFileId()) || !ownedFileIds.contains(wp.getTargetFileId())) {
+                continue;
+            }
+            String pairKey = wp.getFileId() + "->" + wp.getTargetFileId() + ":" + wp.getId();
+            if (!seenPairs.add(pairKey)) {
+                continue;
+            }
+            GraphVO.EdgeVO edge = new GraphVO.EdgeVO();
+            edge.setSource("f-" + wp.getFileId());
+            edge.setTarget("f-" + wp.getTargetFileId());
+            edge.setType("waypoint");
+            edge.setWeight(1.0);
+            String label = (wp.getTitle() == null ? "" : wp.getTitle())
+                    + (wp.getTargetTitle() != null ? " → " + wp.getTargetTitle() : "");
+            edge.setLabel(label);
+            edge.setSourceWaypointId(wp.getId());
+            edge.setTargetWaypointId(wp.getTargetWaypointId());
+            edge.setSourceTitle(wp.getTitle());
+            edge.setSourceExcerpt(wp.getExcerpt());
+            edge.setTargetTitle(wp.getTargetTitle());
+            edge.setTargetExcerpt(wp.getTargetExcerpt());
+            result.add(edge);
+        }
+        return result;
+    }
+
+    private static Long toLong(Object val) {
+        if (val instanceof Number n) return n.longValue();
+        return null;
+    }
+
+    private static int toInt(Object val) {
+        if (val instanceof Number n) return n.intValue();
+        return 0;
     }
 
     /**

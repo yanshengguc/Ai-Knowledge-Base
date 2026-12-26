@@ -95,6 +95,120 @@
         ORDER BY q.last_answered_at ASC, q.record_id ASC LIMIT 20
     </select>
 
+    <select id="selectQuestProgressByUser" resultType="java.util.HashMap">
+        SELECT
+            q.file_id AS fileId,
+            q.knowledge_id AS knowledgeId,
+            COUNT(*) AS recordCount,
+            SUM(CASE WHEN q.is_answered = 1 THEN 1 ELSE 0 END) AS answeredCount,
+            SUM(CASE WHEN q.is_due = 1 THEN 1 ELSE 0 END) AS dueCount,
+            SUM(CASE WHEN q.is_answered = 1 AND q.is_due = 0
+                      AND (q.answered_after_reveal = 0 OR q.attempt_count &gt; 0)
+                     THEN 1 ELSE 0 END) AS masteredCount
+        FROM (
+            SELECT
+                r.file_id,
+                f.knowledge_id,
+                CASE WHEN r.answer IS NOT NULL AND r.answered_at IS NOT NULL THEN 1 ELSE 0 END AS is_answered,
+                COALESCE(r.answered_after_reveal, 0) AS answered_after_reveal,
+                (SELECT COUNT(*) FROM learning_answer_attempt a WHERE a.record_id = r.id) AS attempt_count,
+                CASE
+                    WHEN r.answer IS NOT NULL AND r.answered_at IS NOT NULL
+                         AND GREATEST(r.answered_at, COALESCE(
+                             (SELECT MAX(a.answered_at) FROM learning_answer_attempt a WHERE a.record_id = r.id),
+                             r.answered_at)) &lt;= DATE_SUB(CURRENT_TIMESTAMP, INTERVAL 24 HOUR)
+                    THEN 1 ELSE 0
+                END AS is_due
+            FROM learning_record r <include refid="ownedJoins"/>
+            WHERE <include refid="ownedScope"/>
+        ) q
+        GROUP BY q.file_id, q.knowledge_id
+    </select>
+
+    <select id="selectDueReviewsWithSchedule" resultType="com.yansheng.aiknowledgebase.vo.LearningReviewItemVO">
+        SELECT t.record_id, t.knowledge_id, t.file_id, t.file_name, t.title, t.question,
+               t.last_answered_at, t.effective_due_at AS due_at,
+               t.interval_days, t.repetitions, t.last_rating
+        FROM (
+            SELECT q.record_id, q.knowledge_id, q.file_id, q.file_name, q.title, q.question,
+                   q.last_answered_at, q.interval_days, q.repetitions, q.last_rating,
+                   CASE
+                       WHEN q.schedule_record_id IS NOT NULL AND q.schedule_updated_at &gt;= q.last_answered_at
+                           THEN q.next_review_at
+                       ELSE GREATEST(
+                           COALESCE(q.next_review_at, DATE_ADD(q.last_answered_at, INTERVAL 24 HOUR)),
+                           DATE_ADD(q.last_answered_at, INTERVAL 24 HOUR))
+                   END AS effective_due_at
+            FROM (
+                SELECT r.id AS record_id, f.knowledge_id, r.file_id, f.file_name,
+                    r.chapter_title AS title, r.question,
+                    GREATEST(r.answered_at, COALESCE(
+                        (SELECT MAX(a.answered_at) FROM learning_answer_attempt a WHERE a.record_id = r.id),
+                        r.answered_at)) AS last_answered_at,
+                    s.record_id AS schedule_record_id,
+                    s.next_review_at,
+                    s.updated_at AS schedule_updated_at,
+                    s.interval_days,
+                    s.repetitions,
+                    s.last_rating
+                FROM learning_record r <include refid="ownedJoins"/>
+                LEFT JOIN learning_review_schedule s ON s.record_id = r.id
+                WHERE <include refid="ownedScope"/> AND r.answer IS NOT NULL AND r.answered_at IS NOT NULL
+            ) q
+        ) t
+        WHERE t.effective_due_at &lt;= CURRENT_TIMESTAMP
+        ORDER BY t.effective_due_at ASC, t.record_id ASC LIMIT 20
+    </select>
+
+    <select id="selectQuestProgressWithScheduleByUser" resultType="java.util.HashMap">
+        SELECT
+            q.file_id AS fileId,
+            q.knowledge_id AS knowledgeId,
+            COUNT(*) AS recordCount,
+            SUM(CASE WHEN q.is_answered = 1 THEN 1 ELSE 0 END) AS answeredCount,
+            SUM(CASE WHEN q.is_due = 1 THEN 1 ELSE 0 END) AS dueCount,
+            SUM(CASE WHEN q.is_answered = 1 AND q.is_due = 0
+                      AND (q.answered_after_reveal = 0 OR q.attempt_count &gt; 0)
+                     THEN 1 ELSE 0 END) AS masteredCount
+        FROM (
+            SELECT
+                q0.file_id,
+                q0.knowledge_id,
+                q0.is_answered,
+                q0.answered_after_reveal,
+                q0.attempt_count,
+                CASE
+                    WHEN q0.is_answered = 1
+                         AND (CASE
+                                  WHEN q0.schedule_record_id IS NOT NULL AND q0.schedule_updated_at &gt;= q0.last_answered_at
+                                      THEN q0.next_review_at
+                                  ELSE GREATEST(
+                                      COALESCE(q0.next_review_at, DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR)),
+                                      DATE_ADD(q0.last_answered_at, INTERVAL 24 HOUR))
+                              END) &lt;= CURRENT_TIMESTAMP
+                    THEN 1 ELSE 0
+                END AS is_due
+            FROM (
+                SELECT
+                    r.file_id,
+                    f.knowledge_id,
+                    CASE WHEN r.answer IS NOT NULL AND r.answered_at IS NOT NULL THEN 1 ELSE 0 END AS is_answered,
+                    COALESCE(r.answered_after_reveal, 0) AS answered_after_reveal,
+                    (SELECT COUNT(*) FROM learning_answer_attempt a WHERE a.record_id = r.id) AS attempt_count,
+                    GREATEST(r.answered_at, COALESCE(
+                        (SELECT MAX(a.answered_at) FROM learning_answer_attempt a WHERE a.record_id = r.id),
+                        r.answered_at)) AS last_answered_at,
+                    s.record_id AS schedule_record_id,
+                    s.next_review_at,
+                    s.updated_at AS schedule_updated_at
+                FROM learning_record r <include refid="ownedJoins"/>
+                LEFT JOIN learning_review_schedule s ON s.record_id = r.id
+                WHERE <include refid="ownedScope"/>
+            ) q0
+        ) q
+        GROUP BY q.file_id, q.knowledge_id
+    </select>
+
     <update id="saveAnswer">
         UPDATE learning_record r <include refid="ownedJoins"/>
         SET r.answer = #{answer}, r.answered_after_reveal = r.reference_revealed,

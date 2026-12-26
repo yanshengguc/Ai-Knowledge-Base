@@ -1,6 +1,7 @@
 package com.yansheng.aiknowledgebase.controller;
 
 import com.yansheng.aiknowledgebase.common.Result;
+import com.yansheng.aiknowledgebase.dto.MemoryWriteDTO;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.*;
 import com.yansheng.aiknowledgebase.utils.UserContext;
@@ -34,8 +35,27 @@ public class MemoryController {
     @GetMapping("/memory")
     public Result<?> list(@RequestParam(defaultValue = "1") int page,
                           @RequestParam(defaultValue = "10") int size,
-                          @RequestParam(defaultValue = "false") boolean includeDeleted) {
-        return Result.success(memory.list(user(), page, size, includeDeleted));
+                          @RequestParam(defaultValue = "false") boolean includeDeleted,
+                          @RequestParam(required = false) String q) {
+        Long user = user();
+        if (q == null || q.isBlank()) {
+            return Result.success(memory.list(user, page, size, includeDeleted));
+        }
+        return Result.success(memory.list(user, page, size, includeDeleted, q));
+    }
+
+    @PostMapping("/memory")
+    public Result<?> create(@RequestBody(required = false) MemoryWriteDTO dto) {
+        Long user = user();
+        limits.check(user, "memory-write", 20);
+        return Result.success(memory.create(user, dto == null ? null : dto.getContent()));
+    }
+
+    @PutMapping("/memory/{id}")
+    public Result<?> update(@PathVariable String id, @RequestBody(required = false) MemoryWriteDTO dto) {
+        Long user = user();
+        limits.check(user, "memory-write", 20);
+        return Result.success(memory.edit(user, id, dto == null ? null : dto.getContent()));
     }
 
     @DeleteMapping("/memory/{id}")

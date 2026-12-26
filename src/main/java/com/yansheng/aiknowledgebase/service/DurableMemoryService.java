@@ -59,9 +59,27 @@ public class DurableMemoryService {
         if (!available()) throw new BusinessException("记忆持久化暂不可用");
     }
 
-    public Map<String, Boolean> status(Long userId) {
+    public Map<String, Object> status(Long userId) {
         requireUser(userId);
-        return Map.of("enabled", enabled, "available", available());
+        boolean isAvailable = available();
+        String reason = null;
+        if (!isAvailable) {
+            if (!enabled) {
+                reason = "disabled";
+            } else if (maxLength <= 0 || leaseSeconds <= 0 || leaseSeconds > 300) {
+                reason = "config_invalid";
+            } else {
+                reason = "table_missing";
+            }
+        }
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("enabled", enabled);
+        result.put("available", isAvailable);
+        result.put("reason", reason);
+        result.put("maxLength", maxLength);
+        result.put("maxPerUser", capacity);
+        result.put("governanceEnabled", governance);
+        return result;
     }
 
     public MemoryPersistence.Acceptance accept(Long userId, String content) {
@@ -148,11 +166,90 @@ public class DurableMemoryService {
     }
 
     public MemoryPageVO list(Long userId, int page, int size, boolean deleted) {
-        requireAvailable(userId);
+        return list(userId, page, size, deleted, null);
+    }
+
+    public MemoryPageVO list(Long userId, int page, int size, boolean deleted, String query) {
+        requireUser(userId);
         int p = Math.max(1, page);
         int s = size <= 0 ? 10 : Math.min(100, size);
-        return new MemoryPageVO(true, p, s, persistence.count(userId, deleted),
-                persistence.list(userId, deleted, s, (long) (p - 1) * s).stream().map(DurableMemoryService::view).toList());
+        if (!available()) {
+            return new MemoryPageVO(false, p, s, 0L, List.of());
+        }
+        String escaped = escapeLikeQuery(query);
+        if (escaped == null) {
+            return new MemoryPageVO(true, p, s, persistence.count(userId, deleted),
+                    persistence.list(userId, deleted, s, (long) (p - 1) * s).stream()
+                            .map(DurableMemoryService::view).toList());
+        }
+        return new MemoryPageVO(true, p, s, persistence.countSearch(userId, deleted, escaped),
+                persistence.search(userId, deleted, escaped, s, (long) (p - 1) * s).stream()
+                        .map(DurableMemoryService::view).toList());
+    }
+
+    private String escapeLikeQuery(String query) {
+        if (query == null) {
+            return null;
+        }
+        String trimmed = query.trim();
+        if (trimmed.isEmpty()) {
+            return null;
+        }
+        if (maxLength > 0 && trimmed.length() > maxLength) {
+            int end = maxLength;
+            if (Character.isHighSurrogate(trimmed.charAt(end - 1))) {
+                end--;
+            }
+            trimmed = trimmed.substring(0, end);
+            if (trimmed.isEmpty()) {
+                return null;
+            }
+        }
+        StringBuilder sb = new StringBuilder(trimmed.length());
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '\\' || c == '%' || c == '_') {
+                sb.append('\\');
+            }
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    public MemoryRecordVO create(Long userId, String content) {
+        requireAvailable(userId);
+        String trimmed = content == null ? "" : content.trim();
+        if (trimmed.isEmpty()) {
+            throw new BusinessException("记忆内容不能为空");
+        }
+        if (trimmed.length() > maxLength) {
+            throw new BusinessException("记忆内容不能超过 " + maxLength + " 字");
+        }
+        MemoryPersistence.Acceptance accepted = accept(userId, trimmed);
+        return view(persistence.current(accepted.id()));
+    }
+
+    public MemoryRecordVO edit(Long userId, String id, String content) {
+        requireAvailable(userId);
+        if (!isValidMemoryId(id)) {
+            throw new BusinessException("记忆不存在或无权访问");
+        }
+        String trimmed = content == null ? "" : content.trim();
+        if (trimmed.isEmpty()) {
+            throw new BusinessException("记忆内容不能为空");
+        }
+        if (trimmed.length() > maxLength) {
+            throw new BusinessException("记忆内容不能超过 " + maxLength + " 字");
+        }
+        boolean changed = persistence.edit(userId, id, trimmed);
+        if (changed) {
+            try {
+                process(id, userId, false, false, false);
+            } catch (Exception failure) {
+                log.warn("记忆正文已更新，索引待显式补偿，id={}", id);
+            }
+        }
+        return view(persistence.current(id));
     }
 
     private static boolean isValidMemoryId(String id) {

@@ -22,6 +22,13 @@ public interface ChatService {
      */
     ChatResponse ask(Long userId, String question, boolean enableWebSearch);
 
+    /**
+     * 多轮问答(支持联网搜索 + 限定知识条目范围)
+     */
+    default ChatResponse ask(Long userId, String question, boolean enableWebSearch, java.util.List<Long> knowledgeIds) {
+        return ask(userId, question, enableWebSearch);
+    }
+
     /** 清空当前用户会话历史 */
     void clear(Long userId);
 
@@ -63,4 +70,19 @@ public interface ChatService {
                             java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool,
                             java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone,
                             com.yansheng.aiknowledgebase.common.chat.ChatRun run);
+
+    default void streamAsk(Long userId, String question, java.util.function.Consumer<String> onToken,
+                           java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone,
+                           boolean enableWebSearch, com.yansheng.aiknowledgebase.common.chat.ChatRun run,
+                           java.util.List<Long> knowledgeIds) {
+        streamAsk(userId, question, onToken, onDone, enableWebSearch, run);
+    }
+
+    default void streamAskWithAgent(Long userId, String question, java.util.function.Consumer<String> onToken,
+                                    java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool,
+                                    java.util.function.Consumer<java.util.List<com.yansheng.aiknowledgebase.entity.SearchResult>> onDone,
+                                    com.yansheng.aiknowledgebase.common.chat.ChatRun run,
+                                    java.util.List<Long> knowledgeIds) {
+        streamAskWithAgent(userId, question, onToken, onTool, onDone, run);
+    }
 }

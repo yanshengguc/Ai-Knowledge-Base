@@ -4,6 +4,7 @@ import com.yansheng.aiknowledgebase.common.Result;
 import com.yansheng.aiknowledgebase.common.chat.ChatRun;
 import com.yansheng.aiknowledgebase.common.chat.ChatRunRegistry;
 import com.yansheng.aiknowledgebase.entity.UserEntity;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CancellationException;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -27,6 +28,8 @@ public class ChatController {
 
     /** 单条消息最大字符数 */
     private static final int MAX_MESSAGE_LENGTH = 2000;
+    /** 单次对话允许限定的最大知识条目数 */
+    private static final int MAX_SCOPED_KNOWLEDGE_IDS = 50;
     /** 每用户每分钟最大请求数(LLM 调用花钱,防滥用) */
     private static final int MAX_PER_MINUTE = 10;
 
@@ -77,7 +80,7 @@ public class ChatController {
     public Result<ChatResponse> chat(@RequestBody ChatDTO dto) {
         Long userId = requireUserId();
 
-        // 输入校验:消息非空 + 长度上限
+        // 输入校验:消息非空 + 长度上限 + 限定书目边界
         String message = dto == null ? null : dto.getMessage();
         if (message == null || message.isBlank()) {
             throw new BusinessException("消息不能为空");
@@ -85,6 +88,8 @@ public class ChatController {
         if (message.length() > MAX_MESSAGE_LENGTH) {
             throw new BusinessException("消息过长,请控制在" + MAX_MESSAGE_LENGTH + "字以内");
         }
+        List<Long> knowledgeIds = dto.getKnowledgeIds();
+        validateKnowledgeIdsInput(knowledgeIds);
 
         // 频率限制:每用户每分钟 MAX_PER_MINUTE 次(独立组件,防刷)
         rateLimitService.check(userId, "chat", MAX_PER_MINUTE);
@@ -92,7 +97,9 @@ public class ChatController {
         // 每日配额:限流挡突发,配额挡"脚本全天匀速烧 key"(豁免用户不限)
         chatQuotaService.check(userId, UserContext.getUsername());
 
-        ChatResponse response = chatService.ask(userId, message, dto.isEnableWebSearch());
+        ChatResponse response = (knowledgeIds != null && !knowledgeIds.isEmpty())
+                ? chatService.ask(userId, message, dto.isEnableWebSearch(), knowledgeIds)
+                : chatService.ask(userId, message, dto.isEnableWebSearch());
         return Result.success(response);
     }
 
@@ -109,6 +116,8 @@ public class ChatController {
         if (message.length() > MAX_MESSAGE_LENGTH) {
             throw new BusinessException("消息过长,请控制在" + MAX_MESSAGE_LENGTH + "字以内");
         }
+        List<Long> knowledgeIds = dto.getKnowledgeIds();
+        validateKnowledgeIdsInput(knowledgeIds);
 
         // 频率限制(独立组件,与 chat 共用计数)
         rateLimitService.check(userId, "chat", MAX_PER_MINUTE);
@@ -127,27 +136,46 @@ public class ChatController {
             emitter.complete();
         });
         safeSend(emitter, scope, SseEmitter.event().name("run").data(Map.of("runId", scope.id())));
+        scope.onMeta(meta -> safeSend(emitter, scope, SseEmitter.event().name("meta").data(meta)));
         java.util.function.Consumer<com.yansheng.aiknowledgebase.entity.ToolTraceEvent> onTool =
                 dto.isEnableAgent()
                         ? evt -> safeSend(emitter, scope, SseEmitter.event().name("tool").data(toJson(evt)))
                         : evt -> { };
 
+        boolean scoped = knowledgeIds != null && !knowledgeIds.isEmpty();
         Runnable run = dto.isEnableAgent()
-                ? () -> chatService.streamAskWithAgent(userId, message,
-                        token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
-                        onTool,
-                        refs -> {
-                            safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
-                            // 流结束:引用发完后关闭连接,前端 reader 收到 done
-                            emitter.complete();
-                        }, scope)
-                : () -> chatService.streamAsk(userId, message,
-                        token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
-                        refs -> {
-                            safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
-                            emitter.complete();
-                        },
-                        dto.isEnableWebSearch(), scope);
+                ? (scoped
+                    ? () -> chatService.streamAskWithAgent(userId, message,
+                            token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
+                            onTool,
+                            refs -> {
+                                safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
+                                // 流结束:引用发完后关闭连接,前端 reader 收到 done
+                                emitter.complete();
+                            }, scope, knowledgeIds)
+                    : () -> chatService.streamAskWithAgent(userId, message,
+                            token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
+                            onTool,
+                            refs -> {
+                                safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
+                                // 流结束:引用发完后关闭连接,前端 reader 收到 done
+                                emitter.complete();
+                            }, scope))
+                : (scoped
+                    ? () -> chatService.streamAsk(userId, message,
+                            token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
+                            refs -> {
+                                safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
+                                emitter.complete();
+                            },
+                            dto.isEnableWebSearch(), scope, knowledgeIds)
+                    : () -> chatService.streamAsk(userId, message,
+                            token -> safeSend(emitter, scope, SseEmitter.event().name("token").data(padTokenLines(token))),
+                            refs -> {
+                                safeSend(emitter, scope, SseEmitter.event().name("refs").data(refs));
+                                emitter.complete();
+                            },
+                            dto.isEnableWebSearch(), scope));
         runs.monitor(scope, () -> safeSend(emitter, scope, SseEmitter.event().comment("keepalive")));
         runs.execute(scope, () -> {
             // Retrieval/tools read ThreadLocal identity; explicitly restore and always clear it on workers.
@@ -177,6 +205,21 @@ public class ChatController {
     private String padTokenLines(String token) {
         String normalized = (token == null ? "" : token).replace("\r\n", "\n").replace('\r', '\n');
         return " " + normalized.replace("\n", "\n ");
+    }
+
+    private void validateKnowledgeIdsInput(List<Long> knowledgeIds) {
+        if (knowledgeIds == null || knowledgeIds.isEmpty()) {
+            return;
+        }
+        for (Long id : knowledgeIds) {
+            if (id == null || id <= 0) {
+                throw new BusinessException("知识条目ID非法");
+            }
+        }
+        long distinctCount = knowledgeIds.stream().distinct().count();
+        if (distinctCount > MAX_SCOPED_KNOWLEDGE_IDS) {
+            throw new BusinessException("一次最多选择" + MAX_SCOPED_KNOWLEDGE_IDS + "个知识条目");
+        }
     }
 
     private void safeSend(SseEmitter emitter, ChatRun run, SseEmitter.SseEventBuilder builder) {

@@ -14,6 +14,10 @@ import com.yansheng.aiknowledgebase.entity.UserEntity;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.mapper.FileMapper;
 import com.yansheng.aiknowledgebase.mapper.KnowledgeMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningAttemptMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningRecordMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningReviewScheduleMapper;
+import com.yansheng.aiknowledgebase.mapper.WaypointMapper;
 import com.yansheng.aiknowledgebase.service.DocumentService;
 import com.yansheng.aiknowledgebase.service.KnowledgeService;
 import com.yansheng.aiknowledgebase.service.RetrievalService;
@@ -46,7 +50,15 @@ public class KnowledgeServiceImpl implements KnowledgeService {
     private RetrievalService retrievalService;
 
     private FileOperationClaims fileOperations;
+    private WaypointMapper waypointMapper;
+    private LearningRecordMapper learningRecordMapper;
+    private LearningAttemptMapper learningAttemptMapper;
+    private LearningReviewScheduleMapper learningReviewScheduleMapper;
     @Autowired public void setFileOperations(FileOperationClaims claims) { this.fileOperations=claims; }
+    @Autowired(required = false) public void setWaypointMapper(WaypointMapper waypointMapper) { this.waypointMapper = waypointMapper; }
+    @Autowired(required = false) public void setLearningRecordMapper(LearningRecordMapper learningRecordMapper) { this.learningRecordMapper = learningRecordMapper; }
+    @Autowired(required = false) public void setLearningAttemptMapper(LearningAttemptMapper learningAttemptMapper) { this.learningAttemptMapper = learningAttemptMapper; }
+    @Autowired(required = false) public void setLearningReviewScheduleMapper(LearningReviewScheduleMapper learningReviewScheduleMapper) { this.learningReviewScheduleMapper = learningReviewScheduleMapper; }
     /** Required in Spring; preserves the existing constructor for standalone callers. */
     @Autowired
     public void setRetrievalService(RetrievalService retrievalService) {
@@ -131,9 +143,91 @@ public class KnowledgeServiceImpl implements KnowledgeService {
             for (KnowledgeEntity entity : entities) {
                 list.add(toVO(entity));
             }
+            enrichKnowledgeCards(userId, list);
         }
         pageVO.setList(list);
         return pageVO;
+    }
+
+    /** 书目卡片聚合元信息(文件数/自定义跳转点数/任务书进度),失败时静默降级不阻断主列表 */
+    private void enrichKnowledgeCards(Long userId, List<KnowledgeVO> list) {
+        if (list == null || list.isEmpty()) {
+            return;
+        }
+        Map<Long, Integer> fileCounts = safeCountMap(() -> knowledgeMapper.countFilesByKnowledgeForUser(userId), "knowledgeId", "cnt");
+        Map<Long, Integer> waypointCounts = Map.of();
+        if (waypointMapper != null) {
+            waypointCounts = safeCountMap(() -> waypointMapper.schemaAvailable()
+                    ? waypointMapper.countByKnowledgeForUser(userId) : List.of(), "knowledgeId", "cnt");
+        }
+        Map<Long, Integer> questTotals = new HashMap<>();
+        Map<Long, Integer> questMastered = new HashMap<>();
+        if (learningRecordMapper != null) {
+            try {
+                if (learningRecordMapper.schemaAvailable()
+                        && (learningAttemptMapper == null || learningAttemptMapper.schemaAvailable())) {
+                    List<Map<String, Object>> rows = isReviewScheduleAvailable()
+                            ? learningRecordMapper.selectQuestProgressWithScheduleByUser(userId)
+                            : learningRecordMapper.selectQuestProgressByUser(userId);
+                    if (rows != null) {
+                        for (Map<String, Object> row : rows) {
+                            if (row == null) continue;
+                            Object kidObj = row.get("knowledgeId");
+                            if (!(kidObj instanceof Number kn)) continue;
+                            long kid = kn.longValue();
+                            int rec = row.get("recordCount") instanceof Number n ? n.intValue() : 0;
+                            int mas = row.get("masteredCount") instanceof Number n ? n.intValue() : 0;
+                            questTotals.merge(kid, rec, Integer::sum);
+                            questMastered.merge(kid, mas, Integer::sum);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                log.debug("书目卡片任务书进度聚合降级: {}", e.getMessage());
+            }
+        }
+        for (KnowledgeVO vo : list) {
+            if (vo == null) continue;
+            Long kid = vo.getId();
+            if (kid == null) continue;
+            vo.setFileCount(fileCounts.getOrDefault(kid, 0));
+            vo.setWaypointCount(waypointCounts.getOrDefault(kid, 0));
+            vo.setQuestTotal(questTotals.getOrDefault(kid, 0));
+            vo.setQuestMastered(questMastered.getOrDefault(kid, 0));
+        }
+    }
+
+    private boolean isReviewScheduleAvailable() {
+        if (learningReviewScheduleMapper == null) {
+            return false;
+        }
+        try {
+            return learningReviewScheduleMapper.schemaAvailable();
+        } catch (Exception e) {
+            log.debug("SM-2 复习调度不可用，书目卡片进度降级为 24h 口径: {}", e.getMessage());
+            return false;
+        }
+    }
+
+    private Map<Long, Integer> safeCountMap(java.util.function.Supplier<List<Map<String, Object>>> supplier,
+                                            String keyCol, String valCol) {
+        try {
+            List<Map<String, Object>> rows = supplier.get();
+            if (rows == null || rows.isEmpty()) return Map.of();
+            Map<Long, Integer> result = new HashMap<>();
+            for (Map<String, Object> row : rows) {
+                if (row == null) continue;
+                Object k = row.get(keyCol);
+                Object v = row.get(valCol);
+                if (k instanceof Number kn && v instanceof Number vn) {
+                    result.put(kn.longValue(), vn.intValue());
+                }
+            }
+            return result;
+        } catch (Exception e) {
+            log.debug("书目卡片计数聚合降级: {}", e.getMessage());
+            return Map.of();
+        }
     }
 
     /** B-130 分类下拉候选:当前用户去重非空分类(无分类时返回空列表,前端降级为无选项) */

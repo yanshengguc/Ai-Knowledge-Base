@@ -36,4 +36,15 @@ public interface KnowledgeMapper {
     /** B-130 分类下拉候选:当前用户去重后的非空分类(分类为自由文本,故需 distinct 聚合) */
     List<String> selectDistinctCategoriesByUserId(@Param("userId") Long userId);
 
+    /** 按用户聚合每条知识下的文件数(供书目列表卡片展示真实资料数,无 N+1) */
+    List<java.util.Map<String, Object>> countFilesByKnowledgeForUser(@Param("userId") Long userId);
+
+    /** 校验指定知识条目 ID 集合中属于当前用户的数量(用于 Fail-Closed 归属校验) */
+    long countOwnedByIds(@Param("userId") Long userId, @Param("ids") List<Long> ids);
+
+    /** 按用户及指定知识条目 ID 集合查询目录(用于限定书目对话时注入范围目录) */
+    List<java.util.Map<String, Object>> selectCatalogByUserIdAndIds(@Param("userId") Long userId,
+                                                                    @Param("ids") List<Long> ids,
+                                                                    @Param("limit") int limit);
+
 }

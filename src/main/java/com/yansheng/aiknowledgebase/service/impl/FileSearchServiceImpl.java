@@ -6,6 +6,7 @@ import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.service.FileSearchService;
 import com.yansheng.aiknowledgebase.service.VectorSearchService;
+import com.yansheng.aiknowledgebase.util.RetrievalScopeContext;
 import com.yansheng.aiknowledgebase.utils.UserContext;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -90,9 +91,16 @@ public class FileSearchServiceImpl implements FileSearchService {
         }
 
         List<SearchResult> results;
+        List<Long> scopedFileIds = RetrievalScopeContext.getScopedFileIds();
         try {
-            // 用户隔离(防横向越权):fail-closed,仅在已登录用户自身文件范围内召回
-            results = vectorSearchService.searchForUser(query, TOP_K, userId);
+            // 用户隔离(防横向越权):fail-closed,仅在已登录用户自身(或已限定书目)文件范围内召回
+            if (scopedFileIds == null) {
+                results = vectorSearchService.searchForUser(query, TOP_K, userId);
+            } else if (scopedFileIds.isEmpty()) {
+                results = List.of();
+            } else {
+                results = vectorSearchService.searchForUser(query, TOP_K, userId, scopedFileIds);
+            }
             if (results == null) {
                 results = List.of();
             }

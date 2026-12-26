@@ -90,22 +90,40 @@ public class GenerationServiceImpl implements GenerationService {
                         new SystemMessage(SYSTEM_PROMPT),
                         new UserMessage(prompt)
                 ));
-                ChatResponse response = openAiChatModel.call(fullPrompt);
-                if (response != null && response.getMetadata() != null) {
-                    reportUsage(response.getMetadata().getUsage(), onUsage);
-                }
-                if (response == null || response.getResult() == null
-                        || response.getResult().getOutput() == null
-                        || response.getResult().getOutput().getText() == null) {
-                    return "";
-                }
-                return response.getResult().getOutput().getText();
+                return extractTextAndReportUsage(openAiChatModel.call(fullPrompt), onUsage);
             }, MAX_RETRIES);
         } catch (RetryExhaustedException | NonRetryableException e) {
             throw e;
         } catch (Exception e) {
             throw new RuntimeException("调用DeepSeek生成回答失败", e);
         }
+    }
+
+    @Override
+    public String generateWithSystem(String systemPrompt, String userPrompt, BiConsumer<Long, Long> onUsage) {
+        if (!StringUtils.hasText(userPrompt)) {
+            throw new IllegalArgumentException("Prompt不能为空");
+        }
+        Prompt fullPrompt = StringUtils.hasText(systemPrompt)
+                ? new Prompt(List.of(new SystemMessage(systemPrompt), new UserMessage(userPrompt)))
+                : new Prompt(List.of(new UserMessage(userPrompt)));
+        try {
+            return extractTextAndReportUsage(openAiChatModel.call(fullPrompt), onUsage);
+        } catch (Exception e) {
+            throw new RuntimeException("调用DeepSeek生成回答失败", e);
+        }
+    }
+
+    private String extractTextAndReportUsage(ChatResponse response, BiConsumer<Long, Long> onUsage) {
+        if (response != null && response.getMetadata() != null) {
+            reportUsage(response.getMetadata().getUsage(), onUsage);
+        }
+        if (response == null || response.getResult() == null
+                || response.getResult().getOutput() == null
+                || response.getResult().getOutput().getText() == null) {
+            return "";
+        }
+        return response.getResult().getOutput().getText();
     }
 
     private void reportUsage(Usage usage, BiConsumer<Long, Long> onUsage) {

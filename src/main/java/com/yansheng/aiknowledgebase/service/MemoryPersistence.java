@@ -3,6 +3,7 @@ package com.yansheng.aiknowledgebase.service;
 import com.yansheng.aiknowledgebase.mapper.MemoryMapper;
 import com.yansheng.aiknowledgebase.entity.MemoryEntity;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -243,6 +244,46 @@ public class MemoryPersistence {
         requireSchema();
         requireUser(userId);
         return mapper.countPage(userId, deleted);
+    }
+
+    public List<MemoryEntity> search(Long userId, boolean deleted, String escapedQuery, int limit, long offset) {
+        requireSchema();
+        requireUser(userId);
+        return mapper.pageSearch(userId, deleted, escapedQuery, limit, offset);
+    }
+
+    public long countSearch(Long userId, boolean deleted, String escapedQuery) {
+        requireSchema();
+        requireUser(userId);
+        return mapper.countPageSearch(userId, deleted, escapedQuery);
+    }
+
+    public boolean edit(Long userId, String id, String content) {
+        requireSchema();
+        String newHash = hash(content);
+        return Boolean.TRUE.equals(transactions.execute(tx -> {
+            lockUser(userId);
+            mapper.expire(userId);
+            MemoryEntity row = mapper.lockRecord(id);
+            if (row == null || !userId.equals(row.getUserId()) || row.getLiveMarker() == null) {
+                throw new BusinessException("记忆不存在或无权访问");
+            }
+            if (newHash.equals(row.getContentHash())) {
+                return false;
+            }
+            MemoryEntity existing = mapper.findLive(userId, newHash);
+            if (existing != null && !id.equals(existing.getId())) {
+                throw new BusinessException("已存在相同内容的记忆");
+            }
+            try {
+                if (mapper.updateContent(id, userId, content, newHash) != 1) {
+                    throw new BusinessException("记忆不存在或无权访问");
+                }
+            } catch (DuplicateKeyException duplicate) {
+                throw new BusinessException("已存在相同内容的记忆");
+            }
+            return true;
+        }));
     }
 
     public MemoryEntity current(String id) {

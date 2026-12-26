@@ -4,17 +4,35 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CancellationException;
+import java.util.function.Consumer;
 
 /** One turn's cancellation scope. Short history/event commits are fenced against cancellation. */
 public final class ChatRun {
     private final String id = UUID.randomUUID().toString();
     private final List<Runnable> cancellationHooks = new ArrayList<>();
     private final List<Runnable> settlementHooks = new ArrayList<>();
+    private Consumer<Object> metaListener;
     private boolean started;
     private boolean cancelled;
     private boolean completed;
 
     public String id() { return id; }
+
+    public synchronized void onMeta(Consumer<Object> listener) {
+        if (!cancelled && !completed) {
+            this.metaListener = listener;
+        }
+    }
+
+    public synchronized void emitMeta(Object meta) {
+        if (cancelled || completed || meta == null) {
+            return;
+        }
+        Consumer<Object> listener = this.metaListener;
+        if (listener != null) {
+            listener.accept(meta);
+        }
+    }
 
     public synchronized String status() {
         return cancelled ? "stopped" : completed ? "completed" : started ? "running" : "reserved";

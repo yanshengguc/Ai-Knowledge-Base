@@ -36,6 +36,12 @@ public interface MemoryMapper {
     List<MemoryEntity> page(@Param("userId") Long userId, @Param("includeDeleted") boolean deleted,
                             @Param("limit") int limit, @Param("offset") long offset);
     long countPage(@Param("userId") Long userId, @Param("includeDeleted") boolean deleted);
+    List<MemoryEntity> pageSearch(@Param("userId") Long userId, @Param("includeDeleted") boolean deleted,
+                                  @Param("query") String query, @Param("limit") int limit, @Param("offset") long offset);
+    long countPageSearch(@Param("userId") Long userId, @Param("includeDeleted") boolean deleted,
+                         @Param("query") String query);
+    int updateContent(@Param("id") String id, @Param("userId") Long userId,
+                      @Param("content") String content, @Param("hash") String hash);
     List<MemoryEntity> candidates(@Param("userId") Long userId, @Param("tombstonesOnly") boolean tombstonesOnly,
                                   @Param("limit") int limit);
 }

@@ -163,4 +163,43 @@ DELETE FROM  knowledge
         AND TRIM(category) &lt;&gt; ''
         ORDER BY category
     </select>
+
+    <!-- 书目卡片聚合文件数(按 user_id 隔离,无 N+1) -->
+    <select id="countFilesByKnowledgeForUser" resultType="java.util.HashMap">
+        SELECT f.knowledge_id AS knowledgeId, COUNT(*) AS cnt
+        FROM knowledge_file f
+        JOIN knowledge k ON k.id = f.knowledge_id
+        WHERE k.user_id = #{userId}
+        GROUP BY f.knowledge_id
+    </select>
+
+    <!-- Fail-Closed 归属校验:统计指定 ID 集合中属于当前用户的条目数 -->
+    <select id="countOwnedByIds" resultType="long">
+        SELECT COUNT(*)
+        FROM knowledge
+        WHERE user_id = #{userId}
+          AND id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </select>
+
+    <!-- 限定书目范围时的轻量目录(按 user_id 与指定 knowledgeIds 严格隔离) -->
+    <select id="selectCatalogByUserIdAndIds" resultType="java.util.HashMap">
+        SELECT
+            k.id AS id,
+            k.title AS title,
+            k.category AS category,
+            COUNT(f.id) AS fileCount
+        FROM knowledge k
+        LEFT JOIN knowledge_file f ON f.knowledge_id = k.id AND f.user_id = #{userId}
+        WHERE k.user_id = #{userId}
+          AND k.id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+        GROUP BY k.id, k.title, k.category
+        ORDER BY k.id
+        LIMIT #{limit}
+    </select>
 </mapper>

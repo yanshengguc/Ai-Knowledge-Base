@@ -8,10 +8,15 @@ import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
 import com.yansheng.aiknowledgebase.mapper.FileMapper;
 import com.yansheng.aiknowledgebase.mapper.KnowledgeMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningAttemptMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningRecordMapper;
+import com.yansheng.aiknowledgebase.mapper.LearningReviewScheduleMapper;
+import com.yansheng.aiknowledgebase.mapper.WaypointMapper;
 import com.yansheng.aiknowledgebase.service.EmbeddingService;
 import com.yansheng.aiknowledgebase.service.impl.GraphServiceImpl;
 import com.yansheng.aiknowledgebase.utils.UserContext;
 import com.yansheng.aiknowledgebase.vo.GraphVO;
+import com.yansheng.aiknowledgebase.vo.WaypointVO;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,8 +26,10 @@ import org.mockito.junit.jupiter.MockitoExtension;
 import org.mockito.junit.jupiter.MockitoSettings;
 import org.mockito.quality.Strictness;
 
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -32,6 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 /**
@@ -252,5 +261,149 @@ class GraphServiceTest {
         assertEquals(-1.0, GraphServiceImpl.cosine(new float[]{1, 0}, new float[]{-1, 0}), 1e-6, "反向 = -1");
         assertEquals(0.0, GraphServiceImpl.cosine(new float[]{0, 0}, new float[]{1, 0}), 1e-6, "零向量 = 0");
         assertEquals(0.0, GraphServiceImpl.cosine(null, new float[]{1, 0}), 1e-6, "null 保护");
+    }
+
+    @Test
+    void testQuestProgressWaypointEdgesAndFailedFileFilter() {
+        LearningRecordMapper recordMapper = org.mockito.Mockito.mock(LearningRecordMapper.class);
+        WaypointMapper wpMapper = org.mockito.Mockito.mock(WaypointMapper.class);
+        graphService.setLearningRecordMapper(recordMapper);
+        graphService.setWaypointMapper(wpMapper);
+
+        when(knowledgeMapper.selectByUserId(1L)).thenReturn(List.of(knowledge(10, "MySQL"), knowledge(20, "OS")));
+        FileEntity f1 = file(101, 10, "索引.md");
+        FileEntity fFailed = file(102, 10, "坏PDF.pdf");
+        fFailed.setStatus("FAILED");
+        FileEntity f2 = file(201, 20, "局部性.md");
+        when(fileMapper.selectFileByKnowledgeId(10L)).thenReturn(List.of(f1, fFailed));
+        when(fileMapper.selectFileByKnowledgeId(20L)).thenReturn(List.of(f2));
+        when(chunkMapper.selectByFileId(anyLong())).thenReturn(List.of());
+        when(embeddingService.embedBatch(anyList())).thenAnswer(inv -> {
+            List<String> texts = inv.getArgument(0);
+            assertEquals(2, texts.size(), "FAILED 文件不应送入 embedding");
+            return List.of(new float[]{1f, 0f}, new float[]{0f, 1f});
+        });
+
+        when(recordMapper.schemaAvailable()).thenReturn(true);
+        when(recordMapper.selectQuestProgressByUser(1L)).thenReturn(List.of(
+                java.util.Map.of("fileId", 101L, "knowledgeId", 10L, "recordCount", 2, "answeredCount", 2, "dueCount", 0, "masteredCount", 2),
+                java.util.Map.of("fileId", 201L, "knowledgeId", 20L, "recordCount", 1, "answeredCount", 1, "dueCount", 1, "masteredCount", 0)
+        ));
+
+        when(wpMapper.schemaAvailable()).thenReturn(true);
+        WaypointVO wp = new WaypointVO();
+        wp.setId(7L);
+        wp.setKnowledgeId(10L);
+        wp.setFileId(101L);
+        wp.setTitle("B+树页分裂");
+        wp.setExcerpt("16KB 数据页写满触发页分裂");
+        wp.setTargetWaypointId(8L);
+        wp.setTargetFileId(201L);
+        wp.setTargetTitle("磁盘预读");
+        wp.setTargetExcerpt("操作系统按 4KB 顺序预读相邻页");
+        when(wpMapper.selectByUser(1L, null, null, null, null)).thenReturn(List.of(wp));
+
+        GraphVO vo = graphService.getGraph();
+
+        GraphVO.NodeVO n101 = vo.getNodes().stream().filter(n -> "f-101".equals(n.getId())).findFirst().orElseThrow();
+        GraphVO.NodeVO n201 = vo.getNodes().stream().filter(n -> "f-201".equals(n.getId())).findFirst().orElseThrow();
+        GraphVO.NodeVO k10 = vo.getNodes().stream().filter(n -> "k-10".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals("mastered", n101.getQuestState());
+        assertEquals(1, n101.getWaypointCount());
+        assertEquals("due", n201.getQuestState());
+        assertEquals("mastered", k10.getQuestState());
+
+        List<GraphVO.EdgeVO> wpEdges = vo.getEdges().stream().filter(e -> "waypoint".equals(e.getType())).toList();
+        assertEquals(1, wpEdges.size());
+        assertEquals("f-101", wpEdges.get(0).getSource());
+        assertEquals("f-201", wpEdges.get(0).getTarget());
+        assertEquals("B+树页分裂 → 磁盘预读", wpEdges.get(0).getLabel());
+        assertEquals(7L, wpEdges.get(0).getSourceWaypointId());
+        assertEquals(8L, wpEdges.get(0).getTargetWaypointId());
+        assertEquals("16KB 数据页写满触发页分裂", wpEdges.get(0).getSourceExcerpt());
+        assertEquals("操作系统按 4KB 顺序预读相邻页", wpEdges.get(0).getTargetExcerpt());
+        assertEquals("磁盘预读", wpEdges.get(0).getTargetTitle());
+    }
+
+    @Test
+    void testGraphUsesFullWaypointCountsOverLimit200AndSkipsNullQuestRows() {
+        LearningRecordMapper recordMapper = org.mockito.Mockito.mock(LearningRecordMapper.class);
+        LearningAttemptMapper attemptMapper = org.mockito.Mockito.mock(LearningAttemptMapper.class);
+        WaypointMapper wpMapper = org.mockito.Mockito.mock(WaypointMapper.class);
+        graphService.setLearningRecordMapper(recordMapper);
+        graphService.setLearningAttemptMapper(attemptMapper);
+        graphService.setWaypointMapper(wpMapper);
+
+        when(knowledgeMapper.selectByUserId(1L)).thenReturn(List.of(knowledge(10, "MySQL")));
+        when(fileMapper.selectFileByKnowledgeId(10L)).thenReturn(List.of(file(101, 10, "索引.md")));
+        when(chunkMapper.selectByFileId(anyLong())).thenReturn(List.of());
+
+        // attempt 表未就绪时安全降级为 unexplored，且允许 rows 含 null
+        when(recordMapper.schemaAvailable()).thenReturn(true);
+        when(attemptMapper.schemaAvailable()).thenReturn(false);
+
+        when(wpMapper.schemaAvailable()).thenReturn(true);
+        WaypointVO wp = new WaypointVO();
+        wp.setId(7L);
+        wp.setKnowledgeId(10L);
+        wp.setFileId(101L);
+        wp.setTitle("B+树");
+        when(wpMapper.selectByUser(1L, null, null, null, null)).thenReturn(List.of(wp));
+        // countByFileForUser 返回 > 200 的真实计数，不能被 selectByUser LIMIT 200 截断
+        when(wpMapper.countByFileForUser(1L))
+                .thenReturn(Arrays.asList(null, Map.of("fileId", 101L, "cnt", 205)));
+        when(wpMapper.countByKnowledgeForUser(1L))
+                .thenReturn(Arrays.asList(null, Map.of("knowledgeId", 10L, "cnt", 205)));
+
+        GraphVO degraded = graphService.getGraph();
+        GraphVO.NodeVO f101 = degraded.getNodes().stream().filter(n -> "f-101".equals(n.getId())).findFirst().orElseThrow();
+        GraphVO.NodeVO k10 = degraded.getNodes().stream().filter(n -> "k-10".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals(205, f101.getWaypointCount());
+        assertEquals(205, k10.getWaypointCount());
+        assertEquals("unexplored", f101.getQuestState());
+
+        when(attemptMapper.schemaAvailable()).thenReturn(true);
+        when(recordMapper.selectQuestProgressByUser(1L)).thenReturn(Arrays.asList(
+                null,
+                Map.of("fileId", 101L, "knowledgeId", 10L, "recordCount", 2, "answeredCount", 2, "dueCount", 0, "masteredCount", 2)
+        ));
+        GraphVO enriched = graphService.getGraph();
+        GraphVO.NodeVO enrichedF101 = enriched.getNodes().stream().filter(n -> "f-101".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals("mastered", enrichedF101.getQuestState());
+    }
+
+    @Test
+    void testQuestProgressSwitchesBetweenScheduleAndLegacy() {
+        LearningRecordMapper recordMapper = org.mockito.Mockito.mock(LearningRecordMapper.class);
+        LearningReviewScheduleMapper scheduleMapper = org.mockito.Mockito.mock(LearningReviewScheduleMapper.class);
+        graphService.setLearningRecordMapper(recordMapper);
+        graphService.setLearningReviewScheduleMapper(scheduleMapper);
+
+        when(knowledgeMapper.selectByUserId(1L)).thenReturn(List.of(knowledge(10, "MySQL")));
+        when(fileMapper.selectFileByKnowledgeId(10L)).thenReturn(List.of(file(101, 10, "索引.md")));
+        when(chunkMapper.selectByFileId(anyLong())).thenReturn(List.of());
+        when(recordMapper.schemaAvailable()).thenReturn(true);
+
+        // Schedule unavailable (or exception): falls back to legacy 24h query
+        when(scheduleMapper.schemaAvailable()).thenThrow(new org.springframework.dao.DataAccessResourceFailureException("missing"));
+        when(recordMapper.selectQuestProgressByUser(1L)).thenReturn(List.of(
+                Map.of("fileId", 101L, "knowledgeId", 10L, "recordCount", 1, "answeredCount", 1, "dueCount", 1, "masteredCount", 0)
+        ));
+        GraphVO legacyVo = graphService.getGraph();
+        GraphVO.NodeVO legacyFile = legacyVo.getNodes().stream().filter(n -> "f-101".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals("due", legacyFile.getQuestState());
+        verify(recordMapper).selectQuestProgressByUser(1L);
+        verify(recordMapper, never()).selectQuestProgressWithScheduleByUser(anyLong());
+
+        // Schedule available: uses SM-2 schedule query
+        org.mockito.Mockito.reset(scheduleMapper);
+        when(scheduleMapper.schemaAvailable()).thenReturn(true);
+        when(recordMapper.selectQuestProgressWithScheduleByUser(1L)).thenReturn(List.of(
+                Map.of("fileId", 101L, "knowledgeId", 10L, "recordCount", 1, "answeredCount", 1, "dueCount", 0, "masteredCount", 1)
+        ));
+        GraphVO scheduleVo = graphService.getGraph();
+        GraphVO.NodeVO scheduleFile = scheduleVo.getNodes().stream().filter(n -> "f-101".equals(n.getId())).findFirst().orElseThrow();
+        assertEquals("mastered", scheduleFile.getQuestState());
+        verify(recordMapper).selectQuestProgressWithScheduleByUser(1L);
     }
 }

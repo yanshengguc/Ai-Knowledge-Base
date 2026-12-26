@@ -4,13 +4,17 @@ import com.yansheng.aiknowledgebase.entity.FileEntity;
 import com.yansheng.aiknowledgebase.entity.SearchResult;
 import com.yansheng.aiknowledgebase.exception.BusinessException;
 import com.yansheng.aiknowledgebase.mapper.ChunkMapper;
+import com.yansheng.aiknowledgebase.mapper.KnowledgeMapper;
 import com.yansheng.aiknowledgebase.mapper.OutlineMapper;
 import com.yansheng.aiknowledgebase.service.RerankService;
 import com.yansheng.aiknowledgebase.service.RetrievalService;
 import com.yansheng.aiknowledgebase.service.VectorSearchService;
 import com.yansheng.aiknowledgebase.utils.UserContext;
+import com.yansheng.aiknowledgebase.vo.RetrievalMeta;
+import com.yansheng.aiknowledgebase.vo.RetrievalOutcome;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.stereotype.Service;
@@ -27,6 +31,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +56,10 @@ public class RetrievalServiceImpl implements RetrievalService {
     private static final int TREE_MAX_NODES = 50;
     /** 仅路由召回补入、未被 rerank 选中的锚定项的"前置"名额上限(防泛词误命中越权 min-score 灌满 topK) */
     private static final int TREE_FALLBACK_ANCHOR_QUOTA = 1;
+    /** 单次对话允许限定的最大知识条目数量 */
+    private static final int MAX_SCOPED_KNOWLEDGE_IDS = 50;
+    /** P1-3 父子上下文回填后单条扩展上限(保留完整命中切片,裁剪前后邻居) */
+    private static final int MAX_EXPANDED_CONTEXT_LENGTH = 1100;
 
     private final VectorSearchService vectorSearchService;
     private final RerankService rerankService;
@@ -59,6 +68,12 @@ public class RetrievalServiceImpl implements RetrievalService {
     private final com.yansheng.aiknowledgebase.mapper.FileMapper fileMapper;
     /** B-114 Outline 导航层只读查询(树路由加权用;失败降级不影响主链路) */
     private final OutlineMapper outlineMapper;
+    private KnowledgeMapper knowledgeMapper;
+
+    @Autowired(required = false)
+    public void setKnowledgeMapper(KnowledgeMapper knowledgeMapper) {
+        this.knowledgeMapper = knowledgeMapper;
+    }
 
     @Value("${retrieval.top-k}")
     private int topK;
@@ -92,44 +107,123 @@ public class RetrievalServiceImpl implements RetrievalService {
 
     @Override
     public List<SearchResult> retrieveTopK(String queryText) {
+        return retrieveWithMeta(queryText, null).results();
+    }
+
+    @Override
+    public List<SearchResult> retrieveTopK(String queryText, List<Long> knowledgeIds) {
+        return retrieveWithMeta(queryText, knowledgeIds).results();
+    }
+
+    @Override
+    public RetrievalOutcome retrieveWithMeta(String queryText, List<Long> knowledgeIds) {
+        long startNanos = System.nanoTime();
+        if (knowledgeIds == null || knowledgeIds.isEmpty()) {
+            Long userId = requireUserId();
+            return executeRetrievalWithMeta(queryText, userId, null, null, startNanos);
+        }
+        Long userId = requireUserId();
+        List<Long> sortedIds = validateAndNormalizeKnowledgeIds(knowledgeIds);
+        // Fail-Closed 归属校验:任一知识条目不存在或不属于当前用户,立即拒绝,绝不静默回退全库
+        if (knowledgeMapper == null || knowledgeMapper.countOwnedByIds(userId, sortedIds) != sortedIds.size()) {
+            throw new BusinessException("无权访问指定知识条目");
+        }
+        List<Long> rawFileIds = fileMapper.selectFileIdsByUserIdAndKnowledgeIds(userId, sortedIds);
+        List<Long> scopedFileIds = rawFileIds == null
+                ? List.of()
+                : rawFileIds.stream().filter(Objects::nonNull).distinct().toList();
+        // 合法书目下尚无文件时直接返回空列表,绝不回退全库检索
+        if (scopedFileIds.isEmpty()) {
+            RetrievalMeta emptyMeta = new RetrievalMeta();
+            emptyMeta.setScopedCount(sortedIds.size());
+            emptyMeta.setElapsedMs(elapsedMsSince(startNanos));
+            return new RetrievalOutcome(List.of(), emptyMeta);
+        }
+        return executeRetrievalWithMeta(queryText, userId, sortedIds, scopedFileIds, startNanos);
+    }
+
+    private long elapsedMsSince(long startNanos) {
+        return Math.max(0L, (System.nanoTime() - startNanos) / 1_000_000L);
+    }
+
+    private Long requireUserId() {
         Long userId = UserContext.getUserId();
         if (userId == null) {
             throw new BusinessException("用户未登录");
         }
-        // 缓存:同用户 + 同问题(归一化)直接命中,省去重复的 embedding/检索/重排开销
-        String cacheKey = resultCacheKey(userId, queryText);
+        return userId;
+    }
+
+    private List<Long> validateAndNormalizeKnowledgeIds(List<Long> knowledgeIds) {
+        for (Long id : knowledgeIds) {
+            if (id == null || id <= 0) {
+                throw new BusinessException("知识条目ID非法");
+            }
+        }
+        List<Long> sortedDistinct = knowledgeIds.stream().distinct().sorted().toList();
+        if (sortedDistinct.size() > MAX_SCOPED_KNOWLEDGE_IDS) {
+            throw new BusinessException("一次最多选择" + MAX_SCOPED_KNOWLEDGE_IDS + "个知识条目");
+        }
+        return sortedDistinct;
+    }
+
+    private RetrievalOutcome executeRetrievalWithMeta(String queryText, Long userId,
+                                                      List<Long> sortedKnowledgeIds, List<Long> scopedFileIds,
+                                                      long startNanos) {
+        int scopedCount = sortedKnowledgeIds == null ? 0 : sortedKnowledgeIds.size();
+        Set<Long> scopedFileSet = scopedFileIds == null ? null : Set.copyOf(scopedFileIds);
+        // 缓存:同用户 + 同问题(归一化) + 同书目范围直接命中,省去重复的 embedding/检索/重排开销
+        String cacheKey = resultCacheKey(userId, queryText, sortedKnowledgeIds);
         List<SearchResult> cached = readCache(cacheKey);
-        if (cached != null && fillFileNames(cached, userId)) {
+        if (cached != null && fillFileNames(cached, userId, scopedFileSet)) {
+            hydrateParentChildContext(cached, userId);
             log.info("检索缓存命中, key={}", cacheKey);
-            return cached;
+            RetrievalMeta cacheMeta = new RetrievalMeta(
+                    0, 0, false, 0, cached.size(), true, scopedCount, elapsedMsSince(startNanos), null);
+            return new RetrievalOutcome(cached, cacheMeta);
         }
 
         // 1. 粗召回(向量检索,多召回一些留给重排)
-        //    多用户隔离:仅在当前用户拥有的文件范围内召回(防横向越权)
+        //    多用户隔离:仅在当前用户(或已限定书目)拥有的文件范围内召回(防横向越权)
         List<SearchResult> rawResults;
         try {
-            rawResults = vectorSearchService.searchForUser(queryText, topK * 3, userId);
+            rawResults = scopedFileIds == null
+                    ? vectorSearchService.searchForUser(queryText, topK * 3, userId)
+                    : vectorSearchService.searchForUser(queryText, topK * 3, userId, scopedFileIds);
         } catch (Exception e) {
             // 供应商故障降级:向量库不可用(额度过期/网络异常)时退化为 BM25 单路,问答不中断
             log.error("向量检索失败,降级为BM25单路: userId={}, error={}", userId, e.getMessage());
             rawResults = List.of();
         }
+        if (rawResults == null) {
+            rawResults = List.of();
+        }
 
         // 2. 阈值过滤(去掉明显不相关的噪声邻居)——只对向量路(score 是距离,越小越相关)
         List<SearchResult> filtered = rawResults.stream()
-                .filter(r -> r.getScore() <= similarityThreshold)
+                .filter(r -> r != null && r.getScore() <= similarityThreshold)
+                .filter(r -> scopedFileSet == null || (r.getFileId() != null && scopedFileSet.contains(r.getFileId())))
                 .collect(Collectors.toList());
+        int vectorHits = filtered.size();
 
-        // 3. 混合检索:BM25 全文检索并入(精确匹配/专有名词兜底,按用户文件范围)
+        // 3. 混合检索:BM25 全文检索并入(精确匹配/专有名词兜底,按用户或限定文件范围)
         //    BM25 的 score 是相关度(越大越相关),语义与向量距离相反,不过阈值,直接并入去重
+        int bm25Hits = 0;
         if (hybridEnabled && userId != null) {
-            List<SearchResult> bm25Results = chunkMapper.selectByFullText(userId, queryText, topK * 3);
+            List<SearchResult> bm25Results = scopedFileIds == null
+                    ? chunkMapper.selectByFullText(userId, queryText, topK * 3)
+                    : chunkMapper.selectByFullTextInFiles(userId, queryText, topK * 3, scopedFileIds);
             if (bm25Results != null && !bm25Results.isEmpty()) {
                 Map<Long, SearchResult> merged = new LinkedHashMap<>();
                 for (SearchResult r : filtered) {
                     merged.put(r.getChunkId(), r);
                 }
                 for (SearchResult r : bm25Results) {
+                    if (r == null || r.getChunkId() == null) continue;
+                    if (scopedFileSet != null && (r.getFileId() == null || !scopedFileSet.contains(r.getFileId()))) {
+                        continue;
+                    }
+                    bm25Hits++;
                     merged.putIfAbsent(r.getChunkId(), r);
                 }
                 filtered = new ArrayList<>(merged.values());
@@ -145,7 +239,7 @@ public class RetrievalServiceImpl implements RetrievalService {
         Set<Long> treeAnchorChunkIds = Collections.emptySet();
         if (treeBoostEnabled && userId != null) {
             try {
-                TreeBoostResult boost = enrichPoolWithTreeAnchors(queryText, filtered, userId);
+                TreeBoostResult boost = enrichPoolWithTreeAnchors(queryText, filtered, userId, scopedFileSet);
                 pool = boost.pool();
                 treeAnchorChunkIds = boost.anchorChunkIds();
             } catch (Exception e) {
@@ -158,8 +252,10 @@ public class RetrievalServiceImpl implements RetrievalService {
 
         // 4. 重排(精排):粗召回 → 交叉编码器重打分 → 取 topK;失败降级按原分排序
         List<SearchResult> finalResults;
+        boolean reranked = false;
         if (rerankEnabled && !pool.isEmpty()) {
             finalResults = rerankService.rerank(queryText, pool, topK);
+            reranked = true;
         } else {
             // 兜底排序(无重排时):保持合并顺序——向量段(DashVector 距离升序)在前,
             // BM25 段(SQL 相关度降序)在后,两段各自天然有序。
@@ -172,18 +268,35 @@ public class RetrievalServiceImpl implements RetrievalService {
         // 4.5 树提权/前置:命中锚定 chunk 稳定前移,保证能进入最终 topK(「预留槽位」)。
         //     命中项若已被 rerank 截断丢弃,则从补召回池中找回 → 锚定 chunk 必进 topK。
         //     与 3.5 同级降级:提权任一步失败只 log.warn,返回未加权的 rerank/兜底结果,问答不中断。
+        int treeBoostHits = 0;
         if (treeBoostEnabled && userId != null && !treeAnchorChunkIds.isEmpty()) {
             try {
                 finalResults = applyTreeBoost(pool, finalResults, treeAnchorChunkIds);
+                Set<Long> finalAnchorIds = treeAnchorChunkIds;
+                treeBoostHits = (int) finalResults.stream()
+                        .filter(r -> r.getChunkId() != null && finalAnchorIds.contains(r.getChunkId()))
+                        .count();
             } catch (Exception e) {
                 log.warn("标题树提权前置失败,降级为未加权结果: userId={}, error={}", userId, e.getMessage());
                 // finalResults 保持未加权原值(不重新赋值),语义不变
             }
         }
 
-        fillFileNames(finalResults, null);
+        fillFileNames(finalResults, null, null);
+        hydrateParentChildContext(finalResults, userId);
         writeCache(cacheKey, finalResults);
-        return finalResults;
+        RetrievalMeta meta = new RetrievalMeta(
+                vectorHits,
+                bm25Hits,
+                reranked,
+                treeBoostHits,
+                finalResults.size(),
+                false,
+                scopedCount,
+                elapsedMsSince(startNanos),
+                null
+        );
+        return new RetrievalOutcome(finalResults, meta);
     }
 
     /**
@@ -198,7 +311,8 @@ public class RetrievalServiceImpl implements RetrievalService {
      * {@link #applyTreeBoost} 中完成(rerank 之后),故即便锚定 chunk 被 rerank 低分淘汰,
      * 也能借补召回池找回并前置。
      */
-    private TreeBoostResult enrichPoolWithTreeAnchors(String query, List<SearchResult> pool, Long userId) {
+    private TreeBoostResult enrichPoolWithTreeAnchors(String query, List<SearchResult> pool, Long userId,
+                                                     Set<Long> scopedFileSet) {
         List<String> keywords = extractKeywords(query);
         if (keywords.isEmpty()) {
             log.warn("标题树路由:query 无可匹配词(切词后为空),降级纯 RAG: userId={}", userId);
@@ -223,10 +337,10 @@ public class RetrievalServiceImpl implements RetrievalService {
         // 3. 路由召回:锚定 chunk 不在候选池内 → 按 chunkId 点查补入(点查同样校验归属该用户)
         Set<Long> poolChunkIds = pool.stream()
                 .map(SearchResult::getChunkId)
-                .filter(java.util.Objects::nonNull)
+                .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
         List<Long> missing = anchorIds.stream()
-                .filter(java.util.Objects::nonNull)
+                .filter(Objects::nonNull)
                 .filter(id -> !poolChunkIds.contains(id))
                 .distinct()
                 .collect(Collectors.toList());
@@ -236,15 +350,39 @@ public class RetrievalServiceImpl implements RetrievalService {
         }
 
         List<SearchResult> extra = chunkMapper.selectSearchResultsByIds(userId, missing);
-        if (extra == null || extra.isEmpty()) {
-            log.warn("标题树路由:锚定 chunk 点查为空(疑似归属不符/已删除),降级纯 RAG: userId={}, missing={}",
-                    userId, missing.size());
+        if (scopedFileSet == null) {
+            if (extra == null || extra.isEmpty()) {
+                log.warn("标题树路由:锚定 chunk 点查为空(疑似归属不符/已删除),降级纯 RAG: userId={}, missing={}",
+                        userId, missing.size());
+                return new TreeBoostResult(pool, Collections.emptySet());
+            }
+            List<SearchResult> enriched = new ArrayList<>(pool);
+            enriched.addAll(extra);
+            log.info("标题树路由召回:命中节点 {} 个,补入候选 {} 条, userId={}", nodeIds.size(), extra.size(), userId);
+            return new TreeBoostResult(enriched, anchorSet);
+        }
+
+        // 限定书目范围:过滤掉非选定书目文件的树路由补召回与锚定集合
+        List<SearchResult> scopedExtra = extra == null
+                ? List.of()
+                : extra.stream()
+                        .filter(r -> r != null && r.getFileId() != null && scopedFileSet.contains(r.getFileId()))
+                        .collect(Collectors.toList());
+        List<SearchResult> enriched = new ArrayList<>(pool);
+        enriched.addAll(scopedExtra);
+        Set<Long> enrichedIds = enriched.stream()
+                .map(SearchResult::getChunkId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Set<Long> scopedAnchors = anchorSet.stream()
+                .filter(enrichedIds::contains)
+                .collect(Collectors.toCollection(LinkedHashSet::new));
+        if (scopedAnchors.isEmpty()) {
             return new TreeBoostResult(pool, Collections.emptySet());
         }
-        List<SearchResult> enriched = new ArrayList<>(pool);
-        enriched.addAll(extra);
-        log.info("标题树路由召回:命中节点 {} 个,补入候选 {} 条, userId={}", nodeIds.size(), extra.size(), userId);
-        return new TreeBoostResult(enriched, anchorSet);
+        log.info("标题树路由召回(限定范围):命中节点 {} 个,补入候选 {} 条,有效锚定 {} 条, userId={}",
+                nodeIds.size(), scopedExtra.size(), scopedAnchors.size(), userId);
+        return new TreeBoostResult(enriched, scopedAnchors);
     }
 
     /**
@@ -314,8 +452,8 @@ public class RetrievalServiceImpl implements RetrievalService {
     private record TreeBoostResult(List<SearchResult> pool, Set<Long> anchorChunkIds) {
     }
 
-    /** 填充引用元数据。缓存结果必须逐项确认文件仍属于该用户；新召回的文件名允许降级。 */
-    private boolean fillFileNames(List<SearchResult> results, Long cacheOwner) {
+    /** 填充引用元数据。缓存结果必须逐项确认文件仍属于该用户(且若限定范围则仍在范围集合内)；新召回的文件名允许降级。 */
+    private boolean fillFileNames(List<SearchResult> results, Long cacheOwner, Set<Long> scopedFileSet) {
         if (results == null || results.isEmpty()) return true;
         Map<Long, FileEntity> files = new LinkedHashMap<>();
         // chunkIndex 补齐:向量检索(DashVector)不回传 chunk_index,按 chunkId 批量查库补齐
@@ -347,9 +485,123 @@ public class RetrievalServiceImpl implements RetrievalService {
         for (SearchResult r : results) {
             FileEntity file = files.get(r.getFileId());
             if (cacheOwner != null && (file == null || !cacheOwner.equals(file.getUserId()))) return false;
+            if (scopedFileSet != null && (r.getFileId() == null || !scopedFileSet.contains(r.getFileId()))) return false;
             if (r.getFileId() != null) r.setFileName(file == null ? null : file.getFileName());
         }
         return true;
+    }
+
+    /**
+     * P1-3 零成本父子上下文回填:按命中条目的 (fileId, chunkIndex ± 1) 一次批量查库拼接前后文到 expandedContent。
+     * - 空结果、userId 为空或所有条目缺少 (fileId, chunkIndex) 时直接短路零查库；
+     * - 原始 content 保持不变,不影响前端引用展示与原文高亮；查库异常时静默降级。
+     */
+    private void hydrateParentChildContext(List<SearchResult> results, Long userId) {
+        if (results == null || results.isEmpty() || userId == null) {
+            return;
+        }
+        Set<ChunkMapper.FileChunkPair> pairSet = new LinkedHashSet<>();
+        for (SearchResult r : results) {
+            if (r == null || r.getFileId() == null || r.getChunkIndex() == null || r.getChunkIndex() < 0) {
+                continue;
+            }
+            Long fileId = r.getFileId();
+            int idx = r.getChunkIndex();
+            if (idx > 0) {
+                pairSet.add(new ChunkMapper.FileChunkPair(fileId, idx - 1));
+            }
+            pairSet.add(new ChunkMapper.FileChunkPair(fileId, idx + 1));
+        }
+        if (pairSet.isEmpty()) {
+            return;
+        }
+
+        List<com.yansheng.aiknowledgebase.entity.ChunkEntity> neighbors;
+        try {
+            neighbors = chunkMapper.selectByFileChunkPairs(userId, new ArrayList<>(pairSet));
+        } catch (Exception e) {
+            log.warn("父子上下文回填查询失败,降级保留原切片: userId={}, error={}", userId, e.getMessage());
+            return;
+        }
+        if (neighbors == null || neighbors.isEmpty()) {
+            return;
+        }
+
+        Map<ChunkMapper.FileChunkPair, String> neighborMap = new LinkedHashMap<>();
+        for (var chunk : neighbors) {
+            if (chunk == null || chunk.getFileId() == null || chunk.getChunkIndex() == null
+                    || chunk.getContent() == null || chunk.getContent().isBlank()) {
+                continue;
+            }
+            neighborMap.putIfAbsent(
+                    new ChunkMapper.FileChunkPair(chunk.getFileId(), chunk.getChunkIndex()),
+                    chunk.getContent().trim());
+        }
+        if (neighborMap.isEmpty()) {
+            return;
+        }
+
+        for (SearchResult r : results) {
+            if (r == null || r.getFileId() == null || r.getChunkIndex() == null || r.getChunkIndex() < 0) {
+                continue;
+            }
+            Long fileId = r.getFileId();
+            int idx = r.getChunkIndex();
+            String prev = idx > 0 ? neighborMap.get(new ChunkMapper.FileChunkPair(fileId, idx - 1)) : null;
+            String next = neighborMap.get(new ChunkMapper.FileChunkPair(fileId, idx + 1));
+            String expanded = buildExpandedContent(prev, r.getContent(), next);
+            if (expanded != null) {
+                r.setExpandedContent(expanded);
+            }
+        }
+    }
+
+    private String buildExpandedContent(String prev, String current, String next) {
+        String p = (prev == null || prev.isBlank()) ? null : prev.trim();
+        String n = (next == null || next.isBlank()) ? null : next.trim();
+        if (p == null && n == null) {
+            return null;
+        }
+        String cur = current == null ? "" : current;
+        int sepCount = (p != null ? 1 : 0) + (n != null ? 1 : 0);
+        int remaining = MAX_EXPANDED_CONTEXT_LENGTH - cur.length() - sepCount;
+        if (remaining <= 0) {
+            return null;
+        }
+
+        String pSlice = "";
+        String nSlice = "";
+        if (p != null && n != null) {
+            if (p.length() + n.length() <= remaining) {
+                pSlice = p;
+                nSlice = n;
+            } else {
+                int half = remaining / 2;
+                int pAlloc = Math.min(p.length(), half);
+                int nAlloc = Math.min(n.length(), remaining - pAlloc);
+                if (pAlloc + nAlloc < remaining) {
+                    pAlloc = Math.min(p.length(), remaining - nAlloc);
+                }
+                pSlice = p.substring(p.length() - pAlloc);
+                nSlice = n.substring(0, nAlloc);
+            }
+        } else if (p != null) {
+            int pAlloc = Math.min(p.length(), remaining);
+            pSlice = p.substring(p.length() - pAlloc);
+        } else {
+            int nAlloc = Math.min(n.length(), remaining);
+            nSlice = n.substring(0, nAlloc);
+        }
+
+        StringBuilder sb = new StringBuilder();
+        if (!pSlice.isEmpty()) {
+            sb.append(pSlice).append('\n');
+        }
+        sb.append(cur);
+        if (!nSlice.isEmpty()) {
+            sb.append('\n').append(nSlice);
+        }
+        return sb.toString();
     }
 
     @Override
@@ -379,6 +631,10 @@ public class RetrievalServiceImpl implements RetrievalService {
     }
 
     private String resultCacheKey(Long userId, String queryText) {
+        return resultCacheKey(userId, queryText, null);
+    }
+
+    private String resultCacheKey(Long userId, String queryText, List<Long> sortedKnowledgeIds) {
         if (userId == null) return null;
         String generation;
         try {
@@ -399,9 +655,13 @@ public class RetrievalServiceImpl implements RetrievalService {
             return null;
         }
         String normalized = queryText == null ? "" : queryText.trim().toLowerCase();
-        // 树开关状态并入 key:翻转 tree-boost 后 5min TTL 内不会命中旧排序的缓存
+        String scopePart = (sortedKnowledgeIds == null || sortedKnowledgeIds.isEmpty())
+                ? "sc=all"
+                : "sc=" + md5(sortedKnowledgeIds.stream().map(String::valueOf).collect(Collectors.joining(",")));
+        // 树开关状态与书目范围并入 key:翻转 tree-boost 或切换勾选书目都不会命中旧缓存
         // 请求全程持有同一个版本 key;迟到回写只进入旧版本,不污染失效后的新请求。
-        return "retrieval:" + userId + ":g=" + generation + ":tb=" + (treeBoostEnabled ? "1" : "0") + ":" + md5(normalized);
+        return "retrieval:" + userId + ":g=" + generation + ":tb=" + (treeBoostEnabled ? "1" : "0")
+                + ":" + scopePart + ":" + md5(normalized);
     }
 
     private String generationKey(Long userId) { return "retrieval:generation:" + userId; }

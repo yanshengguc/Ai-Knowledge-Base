@@ -14,4 +14,8 @@ public class LearningReviewItemVO {
     private String question;
     private LocalDateTime lastAnsweredAt;
     private LocalDateTime dueAt;
+    private Integer intervalDays;
+    private Integer repetitions;
+    private String lastRating;
+    private Boolean scheduleAvailable;
 }

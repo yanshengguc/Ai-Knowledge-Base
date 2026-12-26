@@ -1,6 +1,7 @@
 package com.yansheng.aiknowledgebase.service.impl;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.yansheng.aiknowledgebase.common.chat.ChatRun;
 import com.yansheng.aiknowledgebase.common.tool.Tool;
 import com.yansheng.aiknowledgebase.common.tool.ToolCallbackAdapter;
 import com.yansheng.aiknowledgebase.common.tool.ToolRegistry;
@@ -9,6 +10,7 @@ import com.yansheng.aiknowledgebase.entity.ToolTraceEvent;
 import com.yansheng.aiknowledgebase.service.FunctionCallingService;
 import com.yansheng.aiknowledgebase.service.TokenUsageService;
 import lombok.extern.slf4j.Slf4j;
+import org.reactivestreams.Subscription;
 import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.chat.messages.Message;
 import org.springframework.ai.chat.messages.ToolResponseMessage;
@@ -22,9 +24,17 @@ import org.springframework.ai.tool.ToolCallback;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import reactor.core.publisher.BaseSubscriber;
+import reactor.core.publisher.Flux;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 
 @Slf4j
@@ -79,12 +89,11 @@ public class FunctionCallingServiceImpl implements FunctionCallingService {
 
     @Override
     public String execute(Long userId, String prompt, Consumer<ToolTraceEvent> onTool) {
-        return execute(userId, prompt, onTool, new com.yansheng.aiknowledgebase.common.chat.ChatRun());
+        return execute(userId, prompt, onTool, new ChatRun());
     }
 
     @Override
-    public String execute(Long userId, String prompt, Consumer<ToolTraceEvent> onTool,
-                          com.yansheng.aiknowledgebase.common.chat.ChatRun run) {
+    public String execute(Long userId, String prompt, Consumer<ToolTraceEvent> onTool, ChatRun run) {
         run.checkActive();
 
         if (!StringUtils.hasText(prompt)) {
@@ -169,18 +178,237 @@ public class FunctionCallingServiceImpl implements FunctionCallingService {
         return finalAnswer;
     }
 
+    @Override
+    public String execute(Long userId, String prompt,
+                          Consumer<String> onToken,
+                          Consumer<ToolTraceEvent> onTool,
+                          ChatRun run) {
+        ChatRun activeRun = run != null ? run : new ChatRun();
+        Consumer<String> tokenConsumer = onToken != null ? onToken : t -> { };
+        Consumer<ToolTraceEvent> toolConsumer = onTool != null ? onTool : e -> { };
+
+        activeRun.checkActive();
+
+        if (!StringUtils.hasText(prompt)) {
+            throw new IllegalArgumentException("Prompt不能为空");
+        }
+
+        ToolCallingChatOptions options = ToolCallingChatOptions.builder()
+                .toolCallbacks(toolCallbacks)
+                .internalToolExecutionEnabled(false)
+                .build();
+
+        List<Message> messages = new ArrayList<>();
+        messages.add(new UserMessage(prompt));
+
+        int step = 0;
+        StringBuilder accumulatedAnswer = new StringBuilder();
+        boolean hasFinalAnswer = false;
+        boolean emptyResponse = false;
+
+        while (step < maxSteps) {
+            activeRun.checkActive();
+            StreamTurnResult turn = executeStreamTurn(
+                    userId, new Prompt(messages, options), tokenConsumer, activeRun, accumulatedAnswer);
+            activeRun.checkActive();
+
+            if (!turn.sawOutput()) {
+                log.warn("Agent Loop(流式) 第 {} 轮模型返回空响应", step + 1);
+                emptyResponse = true;
+                break;
+            }
+
+            AssistantMessage assistantMsg = AssistantMessage.builder()
+                    .content(turn.text())
+                    .toolCalls(turn.toolCalls())
+                    .build();
+            messages.add(assistantMsg);
+
+            if (assistantMsg.hasToolCalls()) {
+                log.info("Agent Loop(流式) 第 {} 轮:模型调用 {} 个工具", step + 1, assistantMsg.getToolCalls().size());
+                int traceStep = step + 1;
+                for (AssistantMessage.ToolCall toolCall : assistantMsg.getToolCalls()) {
+                    activeRun.checkActive();
+                    String result = executeTool(toolCall, toolCallbacks);
+                    activeRun.checkActive();
+                    messages.add(ToolResponseMessage.builder()
+                            .responses(List.of(new ToolResponseMessage.ToolResponse(toolCall.id(), toolCall.name(), result)))
+                            .build());
+                    activeRun.commit(() -> toolConsumer.accept(new ToolTraceEvent(
+                            traceStep,
+                            toolCall.name(),
+                            truncate(toolCall.arguments()),
+                            ToolTraceSummarizer.summarize(toolCall.name(), result))));
+                }
+                step++;
+                continue;
+            }
+
+            hasFinalAnswer = true;
+            break;
+        }
+
+        if (emptyResponse) {
+            return "模型未返回有效回答，请稍后重试。";
+        }
+        if (!hasFinalAnswer) {
+            return "任务已达到最大执行步数(" + maxSteps + "),已强制终止。建议拆分为更小的子问题重试。";
+        }
+        if (accumulatedAnswer.isEmpty()) {
+            return "模型未返回有效回答，请稍后重试。";
+        }
+        return accumulatedAnswer.toString();
+    }
+
+    private StreamTurnResult executeStreamTurn(Long userId, Prompt prompt,
+                                               Consumer<String> onToken,
+                                               ChatRun run,
+                                               StringBuilder accumulatedAnswer) {
+        Flux<ChatResponse> stream = openAiChatModel.stream(prompt);
+        if (stream == null) {
+            return new StreamTurnResult(false, "", List.of());
+        }
+
+        StringBuilder turnText = new StringBuilder();
+        Map<String, AssistantMessage.ToolCall> toolCallsById = new LinkedHashMap<>();
+        List<AssistantMessage.ToolCall> anonymousToolCalls = new ArrayList<>();
+        AtomicBoolean sawOutput = new AtomicBoolean(false);
+        AtomicReference<Usage> lastUsage = new AtomicReference<>();
+        AtomicReference<Throwable> streamError = new AtomicReference<>();
+        AtomicBoolean turnFinished = new AtomicBoolean(false);
+        CountDownLatch settled = new CountDownLatch(1);
+
+        BaseSubscriber<ChatResponse> subscriber = new BaseSubscriber<>() {
+            @Override
+            protected void hookOnSubscribe(Subscription subscription) {
+                requestUnbounded();
+            }
+
+            @Override
+            protected void hookOnNext(ChatResponse response) {
+                if (response == null) {
+                    return;
+                }
+                Usage usage = response.getMetadata() != null ? response.getMetadata().getUsage() : null;
+                if (hasUsageData(usage)) {
+                    lastUsage.set(usage);
+                }
+                var result = response.getResult();
+                if (result == null || result.getOutput() == null) {
+                    return;
+                }
+                sawOutput.set(true);
+                AssistantMessage output = result.getOutput();
+                String text = output.getText();
+                if (text != null && !text.isEmpty()) {
+                    run.commit(() -> {
+                        turnText.append(text);
+                        accumulatedAnswer.append(text);
+                        onToken.accept(text);
+                    });
+                }
+                if (output.hasToolCalls() && output.getToolCalls() != null) {
+                    for (AssistantMessage.ToolCall tc : output.getToolCalls()) {
+                        if (tc == null) {
+                            continue;
+                        }
+                        if (StringUtils.hasText(tc.id())) {
+                            toolCallsById.put(tc.id(), tc);
+                        } else {
+                            anonymousToolCalls.add(tc);
+                        }
+                    }
+                }
+            }
+
+            @Override
+            protected void hookOnError(Throwable error) {
+                turnFinished.set(true);
+                if (error instanceof CancellationException
+                        || Thread.currentThread().isInterrupted()
+                        || "stopped".equals(run.status())) {
+                    run.cancel();
+                    streamError.set(new CancellationException("Chat run stopped"));
+                } else {
+                    streamError.set(error);
+                }
+                settled.countDown();
+            }
+
+            @Override
+            protected void hookOnComplete() {
+                turnFinished.set(true);
+                settled.countDown();
+            }
+        };
+
+        run.onCancel(() -> {
+            if (turnFinished.compareAndSet(false, true)) {
+                subscriber.dispose();
+                settled.countDown();
+            }
+        });
+        run.checkActive();
+        stream.subscribe(subscriber);
+
+        try {
+            settled.await();
+        } catch (InterruptedException interrupted) {
+            run.cancel();
+            Thread.currentThread().interrupt();
+            throw new CancellationException("Chat run stopped");
+        } finally {
+            turnFinished.set(true);
+        }
+
+        run.checkActive();
+        Throwable err = streamError.get();
+        if (err != null) {
+            if (err instanceof CancellationException ce) {
+                throw ce;
+            }
+            if (err instanceof RuntimeException re) {
+                throw re;
+            }
+            throw new RuntimeException("Agent 流式调用失败", err);
+        }
+
+        recordUsage(userId, lastUsage.get());
+
+        List<AssistantMessage.ToolCall> collectedTools = new ArrayList<>(toolCallsById.values());
+        collectedTools.addAll(anonymousToolCalls);
+        return new StreamTurnResult(sawOutput.get(), turnText.toString(), collectedTools);
+    }
+
+    private boolean hasUsageData(Usage usage) {
+        if (usage == null) {
+            return false;
+        }
+        Integer p = usage.getPromptTokens();
+        Integer c = usage.getCompletionTokens();
+        Integer t = usage.getTotalTokens();
+        return (t != null && t > 0) || (p != null && p > 0) || (c != null && c > 0);
+    }
+
+    private record StreamTurnResult(boolean sawOutput, String text, List<AssistantMessage.ToolCall> toolCalls) {
+    }
+
     /** Agent 模式的模型调用也记账:否则每次对话被拆成多轮 LLM 调用反而绕过了成本治理 */
     private void recordUsage(Long userId, ChatResponse response) {
         if (userId == null || response == null || response.getMetadata() == null) {
             return;
         }
+        recordUsage(userId, response.getMetadata().getUsage());
+    }
+
+    private void recordUsage(Long userId, Usage usage) {
+        if (userId == null || usage == null) {
+            return;
+        }
         try {
-            Usage usage = response.getMetadata().getUsage();
-            if (usage != null) {
-                tokenUsageService.recordChat(userId,
-                        usage.getPromptTokens() == null ? 0 : usage.getPromptTokens(),
-                        usage.getCompletionTokens() == null ? 0 : usage.getCompletionTokens());
-            }
+            tokenUsageService.recordChat(userId,
+                    usage.getPromptTokens() == null ? 0 : usage.getPromptTokens(),
+                    usage.getCompletionTokens() == null ? 0 : usage.getCompletionTokens());
         } catch (Exception e) {
             log.warn("Agent 模式 token 记账失败: {}", e.getMessage());
         }

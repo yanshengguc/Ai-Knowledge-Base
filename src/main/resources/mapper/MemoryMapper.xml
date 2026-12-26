@@ -61,6 +61,10 @@
  <sql id="pageWhere">user_id=#{userId} AND <include refid="ownerExists"/><if test="!includeDeleted"> AND <include refid="live"/></if></sql>
  <select id="page" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT id,user_id,CASE WHEN <include refid="live"/> THEN content ELSE NULL END AS content,content_hash,live_marker,sync_state,created_at,expires_at,deleted_at,deleted_reason,claim_token,claim_until,attempt_count,last_error,updated_at FROM durable_memory WHERE <include refid="pageWhere"/> ORDER BY created_at,id LIMIT #{limit} OFFSET #{offset}</select>
  <select id="countPage" resultType="long">SELECT COUNT(*) FROM durable_memory WHERE <include refid="pageWhere"/></select>
+ <sql id="searchWhere"><include refid="pageWhere"/> AND <include refid="live"/> AND content LIKE CONCAT('%', #{query}, '%') ESCAPE '\\'</sql>
+ <select id="pageSearch" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">SELECT id,user_id,CASE WHEN <include refid="live"/> THEN content ELSE NULL END AS content,content_hash,live_marker,sync_state,created_at,expires_at,deleted_at,deleted_reason,claim_token,claim_until,attempt_count,last_error,updated_at FROM durable_memory WHERE <include refid="searchWhere"/> ORDER BY created_at,id LIMIT #{limit} OFFSET #{offset}</select>
+ <select id="countPageSearch" resultType="long">SELECT COUNT(*) FROM durable_memory WHERE <include refid="searchWhere"/></select>
+ <update id="updateContent">UPDATE durable_memory SET content=#{content},content_hash=#{hash},sync_state='PENDING',claim_token=NULL,claim_until=NULL,attempt_count=0,last_error=NULL,updated_at=GREATEST(CURRENT_TIMESTAMP(6),TIMESTAMPADD(MICROSECOND,1,updated_at)) WHERE id=#{id} AND user_id=#{userId} AND live_marker=1</update>
  <select id="candidates" resultType="com.yansheng.aiknowledgebase.entity.MemoryEntity">
  SELECT * FROM durable_memory WHERE
  <choose><when test="tombstonesOnly">live_marker IS NULL AND sync_state IN ('DELETE_PENDING','DELETED')</when><otherwise>sync_state IN ('PENDING','DELETE_PENDING','DELETED')</otherwise></choose>

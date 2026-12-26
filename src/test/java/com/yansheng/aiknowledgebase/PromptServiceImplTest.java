@@ -43,8 +43,8 @@ class PromptServiceImplTest {
 
     @Test
     void shouldStopAppendingWhenAccumulatedLengthExceedsLimit() {
-        // 模拟真实场景：每条约500字符（贴近实际chunkSize），多条累积后超过MAX_CONTEXT_LENGTH=3000
-        String normalChunk = "这是一段模拟真实切片长度的测试文本。".repeat(20); // 约300字符左右，可按实际调整
+        // 模拟真实场景：每条约540字符（含扩展上下文），多条累积后超过MAX_CONTEXT_LENGTH=4500
+        String normalChunk = "这是一段模拟真实切片长度的测试文本。".repeat(30); // 540字符
 
         List<SearchResult> results = Arrays.asList(
                 new SearchResult(1L, 1L, normalChunk, 0.05),
@@ -63,8 +63,9 @@ class PromptServiceImplTest {
 
         // 验证最相关的资料1一定被保留
         assertTrue(prompt.contains("资料1："));
-        // 验证没有超限太多（允许最后一条把长度推过一点，但不会离谱地超）
-        assertTrue(prompt.length() < 4000);
+        assertFalse(prompt.contains("资料10："));
+        // 验证没有超限太多（允许最后一条之前控制在4500上下 + 模板开销）
+        assertTrue(prompt.length() < 5500);
     }
 
     @Test
@@ -88,5 +89,46 @@ class PromptServiceImplTest {
         String prompt = promptService.buildChatPrompt("问题", Collections.emptyList(), Collections.emptyList());
         assertTrue(prompt.contains("问题"));
         assertFalse(prompt.contains("对话历史"));
+    }
+
+    @Test
+    void shouldGuideCompactInlineCitationsWhenResultsPresent() {
+        List<SearchResult> results = Arrays.asList(
+                new SearchResult(1L, 1L, "Spring Boot 自动装配", 0.10),
+                new SearchResult(2L, 2L, "MyBatis 映射器", 0.20)
+        );
+        String prompt = promptService.buildChatPrompt("原理是什么？", results, Collections.emptyList());
+
+        assertTrue(prompt.contains("[1]"));
+        assertTrue(prompt.contains("[2]"));
+        assertTrue(prompt.contains("1~2"));
+        assertTrue(prompt.contains("不要写[来源:资料N]"));
+    }
+
+    @Test
+    void shouldForbidCitationMarkersWhenResultsEmpty() {
+        String prompt = promptService.buildChatPrompt("无资料问题", Collections.emptyList(), Collections.emptyList());
+
+        assertTrue(prompt.contains("未检索到参考资料"));
+        assertTrue(prompt.contains("不要在回答中生成[1]"));
+    }
+
+    @Test
+    void shouldPreferExpandedContentAndFallbackToContentWhenNullOrBlank() {
+        SearchResult withExpanded = new SearchResult(1L, 1L, "原始核心切片", 0.10);
+        withExpanded.setExpandedContent("  前文衔接\n原始核心切片\n后文衔接  ");
+
+        SearchResult withoutExpanded = new SearchResult(2L, 2L, "普通切片正文", 0.20);
+        withoutExpanded.setExpandedContent(null);
+
+        SearchResult blankExpanded = new SearchResult(3L, 3L, "空白扩展回退正文", 0.30);
+        blankExpanded.setExpandedContent("   ");
+
+        String prompt = promptService.buildChatPrompt(
+                "总结一下", List.of(withExpanded, withoutExpanded, blankExpanded), List.of());
+
+        assertTrue(prompt.contains("资料1：前文衔接\n原始核心切片\n后文衔接"));
+        assertTrue(prompt.contains("资料2：普通切片正文"));
+        assertTrue(prompt.contains("资料3：空白扩展回退正文"));
     }
 }

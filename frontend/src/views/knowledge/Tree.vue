@@ -5,20 +5,38 @@
         <h2 class="tree-title">{{ t('nav.tree') }}</h2>
         <span class="tree-sub">{{ t('tree.subtitle') }}</span>
       </div>
+      <div class="tree-header-actions">
+        <el-button size="small" @click="router.push('/graph')">
+          {{ t('nav.graph') }}
+        </el-button>
+        <el-button size="small" @click="router.push('/waypoints')">
+          {{ t('nav.waypoints') }}
+        </el-button>
+      </div>
     </div>
 
     <el-card shadow="never" class="tree-card">
       <div class="tree-toolbar">
         <span class="tree-hint">{{ t('tree.expandHint') }}</span>
-        <el-button size="small" :icon="Refresh" @click="refreshTree">
-          {{ t('tree.refresh') }}
-        </el-button>
+        <div class="tree-toolbar-right">
+          <input
+            :value="filterKeyword"
+            type="search"
+            class="tree-filter-input"
+            :placeholder="t('graph.searchNode')"
+            @input="onFilterInput(($event.target as HTMLInputElement).value)"
+          />
+          <el-button size="small" :icon="Refresh" @click="refreshTree">
+            {{ t('tree.refresh') }}
+          </el-button>
+        </div>
       </div>
       <el-tree
         ref="treeRef"
         :key="treeKey"
         :props="treeProps"
         :load="loadNode"
+        :filter-node-method="filterTreeNode"
         lazy
         node-key="key"
         :empty-text="t('tree.empty')"
@@ -97,9 +115,21 @@ type TreeNodeRef = {
 type TreeRef = {
   setCurrentKey: (key: string, shouldAutoExpandParent?: boolean) => void
   getNode: (key: string) => TreeNodeRef | undefined
+  filter?: (value: string) => void
 }
 
 const treeRef = ref<TreeRef | null>(null)
+const filterKeyword = ref('')
+
+function filterTreeNode(value: string, data: TreeNode) {
+  if (!value) return true
+  return (data.label || '').toLowerCase().includes(value.toLowerCase())
+}
+
+function onFilterInput(val: string) {
+  filterKeyword.value = val
+  treeRef.value?.filter?.(val.trim())
+}
 
 function queryKnowledgeId(): number | null {
   const raw = route.query.knowledgeId
@@ -171,6 +201,7 @@ function invalidateTree() {
 const unsubscribeAuth = onAuthChange((context) => {
   if (!alive) return
   loadEnabled = !!context.token
+  filterKeyword.value = ''
   invalidateTree()
   treeKey.value += 1
 })
@@ -244,6 +275,7 @@ async function loadNode(node: unknown, resolve: (data: TreeNode[]) => void, reje
 }
 
 function refreshTree() {
+  filterKeyword.value = ''
   invalidateTree()
   loadEnabled = !!getToken()
   treeKey.value += 1
@@ -333,6 +365,13 @@ function onNodeClick(data: TreeNode) {
     font-size: $font-size-sm;
     line-height: 1.5;
   }
+
+  .tree-header-actions {
+    display: flex;
+    align-items: center;
+    gap: $space-2;
+    flex-shrink: 0;
+  }
 }
 
 .tree-card {
@@ -364,6 +403,30 @@ function onNodeClick(data: TreeNode) {
       line-height: 1.4;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .tree-toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: $space-2;
+      flex-shrink: 0;
+    }
+
+    .tree-filter-input {
+      width: 180px;
+      height: 28px;
+      padding: 0 10px;
+      border: 1px solid var(--app-border-light);
+      border-radius: 4px;
+      background: $color-bg;
+      color: $color-text;
+      font-size: 12px;
+      outline: none;
+
+      &:focus {
+        border-color: $color-primary;
+        background: $color-bg-card;
+      }
     }
   }
 

@@ -237,6 +237,66 @@ try {
       assert.equal(result.data.content, 'other consumer body'); assert.equal(auth.getToken(), 'A'); assert.equal(other.config.signal, undefined); assert.equal(own.config.signal?.aborted, true); assert.deepEqual(t.messages, [])
     } finally { await t.end() }
   })
+  await test('jumpTo during loading updates pendingLocate instead of dropping the new target', async () => {
+    const t = fixture(), get = t.hold(101)
+    try {
+      t.open(101, { content: 'initial chunk', query: 'initial' }); await turn()
+      assert.equal(t.state.loading, true)
+      assert.equal(t.state.jumpTo({ content: 'updated chunk', query: 'updated' }), true)
+      get.resolve(ok(101, 'body without match')); await turn()
+      assert.equal(t.state.loading, false)
+      assert.equal(t.state.locateBanner, true)
+      assert.equal(t.state.locateChunkText, 'updated chunk')
+      assert.equal(t.state.locateQuery, 'updated')
+    } finally { await t.end() }
+  })
+  await test('highlightChunk retries without trailing "..." or "…" when exact match misses', async () => {
+    const t = fixture()
+    const oldDoc = globalThis.document, oldNodeFilter = globalThis.NodeFilter
+    try {
+      const fullText = '这是完整原文内容后面还有更多说明文字'
+      const textNode = { data: fullText }
+      const marks = []
+      globalThis.NodeFilter = { SHOW_TEXT: 4 }
+      globalThis.document = {
+        createTreeWalker: () => {
+          let done = false
+          return { nextNode: () => { if (done) return null; done = true; return textNode } }
+        },
+        createRange: () => {
+          let s = 0, e = 0
+          return {
+            setStart(_n, off) { s = off },
+            setEnd(_n, off) { e = off },
+            extractContents() { return { text: textNode.data.slice(s, e) } },
+            insertNode(mark) { marks.push({ mark, start: s, end: e, text: textNode.data.slice(s, e) }) },
+          }
+        },
+        createElement: () => ({
+          className: '',
+          children: [],
+          classList: { add() {}, remove() {} },
+          appendChild(child) { this.children.push(child) },
+          scrollIntoView() {},
+        }),
+      }
+      t.open(101); await turn()
+      t.state.articleRef = { querySelectorAll: () => [] }
+      assert.equal(t.state.jumpTo({ content: '这是完整原文内容...', query: '标题' }), true)
+      assert.equal(t.state.locateBanner, false)
+      assert.equal(marks.at(-1).text, '这是完整原文内容')
+      assert.equal(t.state.jumpTo({ content: '这是完整原文内容…', query: '标题' }), true)
+      assert.equal(t.state.locateBanner, false)
+      assert.equal(marks.at(-1).text, '这是完整原文内容')
+      textNode.data = '原文真的包含...'
+      assert.equal(t.state.jumpTo({ content: '原文真的包含...', query: '标题' }), true)
+      assert.equal(marks.at(-1).text, '原文真的包含...')
+    } finally {
+      if (oldDoc === undefined) delete globalThis.document; else globalThis.document = oldDoc
+      if (oldNodeFilter === undefined) delete globalThis.NodeFilter; else globalThis.NodeFilter = oldNodeFilter
+      await t.end()
+    }
+  })
 } finally { for (const entry of Object.values(entries)) await rm(entry, { force: true }); delete globalThis.localStorage }
 console.log(`RESULT ${passed} passed; ${failed} failed`)
 if (failed) process.exitCode = 1

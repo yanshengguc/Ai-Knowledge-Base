@@ -3,7 +3,21 @@
     <!-- 消息流 -->
     <div ref="messageListRef" class="message-list" @scroll="onMessageScroll">
       <div v-if="messages.length === 0" class="empty">
-        <el-empty :description="t('chat.empty')" />
+        <div class="chat-starter">
+          <h3 class="starter-title">{{ t('chat.starterTitle') }}</h3>
+          <p class="starter-desc">{{ t('chat.empty') }}</p>
+          <div class="starter-list">
+            <button
+              v-for="k in ['chat.starter1', 'chat.starter2', 'chat.starter3']"
+              :key="k"
+              type="button"
+              class="starter-chip"
+              @click="input = t(k)"
+            >
+              {{ t(k) }}
+            </button>
+          </div>
+        </div>
       </div>
 
       <div v-for="(msg, idx) in messages" :key="msg.id" :class="['msg-row', msg.role]">
@@ -18,6 +32,36 @@
             <span v-if="msg.toolCalls?.length" class="agent-status-meta">
               {{ t('chat.toolCount', { n: msg.toolCalls.length }) }}
             </span>
+          </div>
+
+          <!-- 问答检索透明透视胶囊(Round 73B: 折叠一行摘要 + 展开检索明细) -->
+          <div v-if="msg.retrievalMeta" class="retrieval-meta-wrap">
+            <button
+              type="button"
+              class="retrieval-meta-pill"
+              :aria-expanded="expandedMetaMsgs.has(msg.id)"
+              @click="toggleMetaExpand(msg.id)"
+            >
+              <el-icon class="meta-icon" aria-hidden="true"><Search /></el-icon>
+              <span class="meta-summary">{{ t('chat.metaHits', { n: msg.retrievalMeta.finalCount }) }}</span>
+              <span v-if="msg.retrievalMeta.rewrittenQuery" class="meta-badge">{{ t('chat.metaRewritten') }}</span>
+              <span v-if="msg.retrievalMeta.scopedCount > 0" class="meta-badge">{{ t('chat.metaScoped', { n: msg.retrievalMeta.scopedCount }) }}</span>
+              <span class="meta-elapsed">{{ t('chat.metaElapsed', { ms: msg.retrievalMeta.elapsedMs }) }}</span>
+              <el-icon class="meta-arrow" :class="{ rotated: expandedMetaMsgs.has(msg.id) }" aria-hidden="true"><ArrowDown /></el-icon>
+            </button>
+            <div v-if="expandedMetaMsgs.has(msg.id)" class="retrieval-meta-detail">
+              <div v-if="msg.retrievalMeta.rewrittenQuery" class="meta-query-line">
+                {{ t('chat.metaRewrittenQuery', { q: msg.retrievalMeta.rewrittenQuery }) }}
+              </div>
+              <div class="meta-metrics">
+                <span class="meta-metric">{{ t('chat.metaVectorHits', { n: msg.retrievalMeta.vectorHits }) }}</span>
+                <span class="meta-metric">{{ t('chat.metaBm25Hits', { n: msg.retrievalMeta.bm25Hits }) }}</span>
+                <span class="meta-metric">{{ msg.retrievalMeta.reranked ? t('chat.metaReranked') : t('chat.metaNotReranked') }}</span>
+                <span class="meta-metric">{{ msg.retrievalMeta.treeBoostHits > 0 ? t('chat.metaTreeBoostHits', { n: msg.retrievalMeta.treeBoostHits }) : t('chat.metaTreeBoostNone') }}</span>
+                <span class="meta-metric">{{ msg.retrievalMeta.cacheHit ? t('chat.metaCacheHit') : t('chat.metaCacheMiss') }}</span>
+                <span class="meta-metric">{{ t('chat.metaElapsed', { ms: msg.retrievalMeta.elapsedMs }) }}</span>
+              </div>
+            </div>
           </div>
 
           <!-- Agent 工具调用时间线(ReAct 循环可视:模型自主决策 → 工具执行 → 结果回传) -->
@@ -53,8 +97,8 @@
           <div v-if="msg.loading && !msg.content" class="msg-loading">
             <span class="dot" />{{ msg.toolCalls?.length ? t('chat.agentRunning') : t('chat.thinking') }}...
           </div>
-          <div v-if="msg.content" class="msg-content markdown-body">
-            <span v-html="renderMarkdown(msg.content)" />
+          <div v-if="msg.content" class="msg-content markdown-body" @click="onMessageContentClick($event, msg)">
+            <span v-html="renderMessageContent(msg)" />
             <span v-if="msg.streaming" class="stream-cursor" />
           </div>
           <div v-if="msg.stopped" class="msg-status stopped">
@@ -84,23 +128,42 @@
             </el-button>
           </div>
 
-          <!-- 引用来源(文件 + 切片级溯源) -->
+          <!-- 引用来源(文件 + 切片级溯源 + 一键定位原文高亮，修复原版无法直跳原文及静默截断 >3 条的问题) -->
           <div v-if="msg.references && msg.references.length" class="msg-refs">
             <div class="refs-title">
               <el-icon aria-hidden="true"><DocumentCopy /></el-icon>
-              <span>{{ t('chat.references') }}</span>
+              <span>{{ t('chat.references') }} ({{ msg.references.length }})</span>
+              <button
+                v-if="msg.references.length > 3"
+                type="button"
+                class="refs-expand-btn"
+                @click="toggleRefsExpand(msg.id)"
+              >
+                {{ expandedRefMsgs.has(msg.id)
+                  ? t('chat.collapseRefs')
+                  : t('chat.showAllRefs', { n: msg.references.length - 3 }) }}
+              </button>
             </div>
             <el-collapse>
               <el-collapse-item
-                v-for="(ref, ri) in msg.references.slice(0, 3)"
+                v-for="(ref, ri) in visibleReferences(msg)"
                 :key="`${ref.fileId ?? ref.fileName ?? 'ref'}-${ref.chunkIndex ?? ri}`"
               >
                 <template #title>
                   <span class="ref-title">
+                    <span class="ref-index-badge">[{{ ri + 1 }}]</span>
                     <span class="ref-file">{{ ref.fileName || `${t('chat.material')} ${ri + 1}` }}</span>
-                    <el-tag v-if="ref.chunkIndex != null" size="small" type="info" class="ref-chunk-tag">
+                    <el-tag v-if="ref.chunkIndex != null" size="small" type="info" effect="plain" class="ref-chunk-tag">
                       #{{ ref.chunkIndex }}
                     </el-tag>
+                    <button
+                      v-if="ref.fileId"
+                      type="button"
+                      class="ref-jump-btn"
+                      @click.stop="onJumpReference(ref)"
+                    >
+                      {{ t('chat.locateSource') }}
+                    </button>
                   </span>
                 </template>
                 <div class="ref-content markdown-body" v-html="renderMarkdown(ref.content)" />
@@ -149,6 +212,7 @@
           </button>
         </div>
         <div class="toolbar-options" :class="{ expanded: toolsExpanded }">
+          <ChatScopePicker v-model="selectedKnowledgeIds" />
           <el-switch
             v-model="webSearchOn"
             :active-text="t('chat.webSearch')"
@@ -164,6 +228,15 @@
           />
           <span class="web-search-hint" v-if="agentOn">{{ t('chat.agentHint') }}</span>
           <span class="toolbar-right">
+            <el-button
+              size="small"
+              text
+              :icon="DataAnalysis"
+              class="memory-drawer-btn"
+              @click="memoryDrawerVisible = true"
+            >
+              {{ t('memory.drawerTrigger') }}
+            </el-button>
             <TokenUsageStrip />
           </span>
         </div>
@@ -213,10 +286,12 @@
     @locate="onLocate"
   />
   <KnowledgeLocatePanel ref="locatePanelRef" />
+  <MemoryProfileDrawer v-model:visible="memoryDrawerVisible" @ask-in-chat="onAskFromMemory" />
 </template>
 
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onBeforeUnmount, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowDown,
   Clock,
@@ -231,30 +306,146 @@ import {
   VideoPause,
 } from '@element-plus/icons-vue'
 import { storeToRefs } from 'pinia'
-import { useChatStore, toolLabel } from '@/stores/chat'
+import { useChatStore, toolLabel, type MessageItem } from '@/stores/chat'
 import { getChatHistory } from '@/api/modules/chat'
 import { getAuthContext, isAuthContextCurrent, onAuthChange, type AuthContext } from '@/utils/auth'
 import { renderMarkdown } from '@/utils/markdown'
 import { useI18n } from 'vue-i18n'
+import ChatScopePicker from './components/ChatScopePicker.vue'
 import SaveAsNoteDialog from './components/SaveAsNoteDialog.vue'
 import TokenUsageStrip from './components/TokenUsageStrip.vue'
 import SelectionLocateButton from '@/features/locate/SelectionLocateButton.vue'
 import KnowledgeLocatePanel from '@/features/locate/KnowledgeLocatePanel.vue'
+import MemoryProfileDrawer from '@/features/memory/MemoryProfileDrawer.vue'
 import { useTextSelection } from '@/composables/useTextSelection'
 
 const chatStore = useChatStore()
 chatStore.syncAuthContext()
+const route = useRoute()
+const router = useRouter()
 const { t } = useI18n()
 const { messages } = storeToRefs(chatStore)
 const input = ref('')
 const webSearchOn = ref(false)
 const agentOn = ref(false)
+const selectedKnowledgeIds = ref<number[]>([])
 const toolsExpanded = ref(false)
+const memoryDrawerVisible = ref(false)
 const showScrollButton = ref(false)
 const messageListRef = ref<HTMLElement>()
-const activeModeCount = computed(() => Number(webSearchOn.value) + Number(agentOn.value))
+const activeModeCount = computed(
+  () => Number(webSearchOn.value) + Number(agentOn.value) + (selectedKnowledgeIds.value.length > 0 ? 1 : 0),
+)
 
 const locatePanelRef = ref<InstanceType<typeof KnowledgeLocatePanel> | null>(null)
+const expandedRefMsgs = ref<Set<string>>(new Set())
+const expandedMetaMsgs = ref<Set<string>>(new Set())
+
+function toggleMetaExpand(msgId: string) {
+  const next = new Set(expandedMetaMsgs.value)
+  if (next.has(msgId)) next.delete(msgId)
+  else next.add(msgId)
+  expandedMetaMsgs.value = next
+}
+
+function visibleReferences(msg: { id: string; references?: Array<{ fileId?: number; fileName?: string; chunkIndex?: number; content: string }> }) {
+  const list = msg.references || []
+  return expandedRefMsgs.value.has(msg.id) ? list : list.slice(0, 3)
+}
+
+function toggleRefsExpand(msgId: string) {
+  const next = new Set(expandedRefMsgs.value)
+  if (next.has(msgId)) next.delete(msgId)
+  else next.add(msgId)
+  expandedRefMsgs.value = next
+}
+
+function onJumpReference(refItem: { fileId?: number; fileName?: string; content: string }) {
+  if (!refItem.fileId) return
+  locatePanelRef.value?.openFile({
+    id: refItem.fileId,
+    fileName: refItem.fileName,
+    locate: refItem.content ? { content: refItem.content, query: '' } : undefined,
+  })
+}
+
+const SKIP_CITE_TAGS = new Set(['pre', 'code', 'a', 'button'])
+
+function escapeHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function renderMessageContent(msg: MessageItem): string {
+  const html = renderMarkdown(msg.content)
+  const refs = msg.references
+  if (msg.role !== 'assistant' || !refs?.length || !html) return html
+
+  const skipCounts: Record<string, number> = { pre: 0, code: 0, a: 0, button: 0 }
+  const isSkipped = () =>
+    skipCounts.pre > 0 || skipCounts.code > 0 || skipCounts.a > 0 || skipCounts.button > 0
+
+  const tokenRe = /(<\/?[a-zA-Z](?:[^>"']|"[^"]*"|'[^']*')*>|<!--[\s\S]*?-->)|([^<]+|<)/g
+  let out = ''
+  let match: RegExpExecArray | null
+
+  while ((match = tokenRe.exec(html)) !== null) {
+    const tag = match[1]
+    const text = match[2]
+    if (tag) {
+      out += tag
+      const tagMatch = /^<\s*(\/?)\s*([a-zA-Z0-9-]+)([\s\S]*)>$/.exec(tag)
+      if (tagMatch) {
+        const isClosing = tagMatch[1] === '/'
+        const name = tagMatch[2].toLowerCase()
+        const attrs = tagMatch[3]
+        const isSelfClosing = attrs.trimEnd().endsWith('/')
+        if (SKIP_CITE_TAGS.has(name)) {
+          if (isClosing) {
+            if (skipCounts[name] > 0) skipCounts[name] -= 1
+          } else if (!isSelfClosing) {
+            skipCounts[name] += 1
+          }
+        }
+      }
+    } else if (text) {
+      if (isSkipped()) {
+        out += text
+      } else {
+        out += text.replace(/\[(\d+)\]/g, (full, numStr) => {
+          const n = Number(numStr)
+          if (!Number.isInteger(n) || n < 1 || n > refs.length) return full
+          const refItem = refs[n - 1]
+          const sourceLabel = refItem?.fileName || `${t('chat.material')} ${n}`
+          const chunkSuffix = refItem?.chunkIndex != null ? ` #${refItem.chunkIndex}` : ''
+          const title = escapeHtmlAttr(t('chat.citeTooltip', { source: `${sourceLabel}${chunkSuffix}` }))
+          return `<button type="button" class="inline-cite-btn" data-cite-idx="${n - 1}" title="${title}">[${n}]</button>`
+        })
+      }
+    }
+  }
+
+  return out
+}
+
+function onMessageContentClick(event: MouseEvent, msg: MessageItem) {
+  const target = event.target as HTMLElement | null
+  const btn = typeof target?.closest === 'function'
+    ? (target.closest('button[data-cite-idx]') as HTMLElement | null)
+    : (target && (target.getAttribute?.('data-cite-idx') != null || target.dataset?.citeIdx != null) ? target : null)
+  if (!btn) return
+  const rawIdx = btn.getAttribute?.('data-cite-idx') ?? btn.dataset?.citeIdx
+  if (rawIdx == null || rawIdx === '') return
+  const idx = Number(rawIdx)
+  if (!Number.isInteger(idx) || idx < 0) return
+  const refItem = msg.references?.[idx]
+  if (!refItem) return
+  onJumpReference(refItem)
+}
 
 // B-110 仅在 .msg-content(AI 回答正文)内选中文本时浮现定位按钮
 const {
@@ -326,6 +517,55 @@ let historyController = new AbortController()
 let historyContext: AuthContext = getAuthContext()
 let pageAuthContext: AuthContext = historyContext
 let stopAuthSubscription: (() => void) | null = null
+
+const MAX_SCOPED_IDS = 50
+const MAX_QUERY_QUESTION = 2000
+
+function parseKnowledgeIdsQuery(raw: unknown): number[] {
+  const parts = (Array.isArray(raw) ? raw : [raw])
+    .filter((v): v is string => typeof v === 'string')
+    .flatMap((v) => v.split(','))
+  const seen = new Set<number>()
+  for (const part of parts) {
+    const trimmed = part.trim()
+    if (!/^\d+$/.test(trimmed)) continue
+    const id = Number(trimmed)
+    if (!Number.isSafeInteger(id) || id <= 0) continue
+    seen.add(id)
+    if (seen.size >= MAX_SCOPED_IDS) break
+  }
+  return Array.from(seen)
+}
+
+function parseQuestionQuery(raw: unknown): string {
+  const first = Array.isArray(raw) ? raw[0] : raw
+  if (typeof first !== 'string') return ''
+  return first.trim().slice(0, MAX_QUERY_QUESTION)
+}
+
+function consumeDeepLink() {
+  const context = getAuthContext()
+  if (!mounted || !context.token || !isAuthContextCurrent(context)) return
+  const query = route?.query
+  if (!query) return
+  const rawKid = query.knowledgeId
+  const rawQ = query.q
+  if (rawKid === undefined && rawQ === undefined) return
+
+  const parsedIds = parseKnowledgeIdsQuery(rawKid)
+  if (parsedIds.length > 0) {
+    selectedKnowledgeIds.value = parsedIds
+  }
+  const parsedQ = parseQuestionQuery(rawQ)
+  if (parsedQ) {
+    input.value = parsedQ
+  }
+
+  const nextQuery = { ...query }
+  delete nextQuery.knowledgeId
+  delete nextQuery.q
+  void router.replace({ query: nextQuery })
+}
 function closeOwnedConfirm() {
   if (openConfirms.size > 0) {
     openConfirms.clear()
@@ -363,15 +603,35 @@ onMounted(() => {
     historyController = new AbortController()
     chatStore.syncAuthContext()
     input.value = ''
+    selectedKnowledgeIds.value = []
+    expandedRefMsgs.value = new Set()
+    expandedMetaMsgs.value = new Set()
     saveNoteVisible.value = false
     saveNoteAnswer.value = ''
     saveNoteQuestion.value = ''
+    memoryDrawerVisible.value = false
     clearSelection()
     if (context.token) void loadHistory(context, historyController)
   })
   historyContext = getAuthContext()
+  consumeDeepLink()
   void loadHistory(historyContext, historyController)
 })
+
+watch(
+  () => [route.query?.knowledgeId, route.query?.q],
+  () => {
+    consumeDeepLink()
+  },
+)
+
+function onAskFromMemory(payload: { knowledgeId: number; q: string }) {
+  if (Number.isSafeInteger(payload.knowledgeId) && payload.knowledgeId > 0) {
+    selectedKnowledgeIds.value = [payload.knowledgeId]
+  }
+  input.value = payload.q
+  memoryDrawerVisible.value = false
+}
 
 async function onSend() {
   if (activeSend) return
@@ -391,7 +651,10 @@ async function onSend() {
     input.value = ''
     toolsExpanded.value = false
     scrollToBottom()
-    const sendingPromise = chatStore.sendStream(msg, webSearchOn.value, agentOn.value)
+    const scopeIds = selectedKnowledgeIds.value.length ? [...selectedKnowledgeIds.value] : undefined
+    const sendingPromise = scopeIds
+      ? chatStore.sendStream(msg, webSearchOn.value, agentOn.value, scopeIds)
+      : chatStore.sendStream(msg, webSearchOn.value, agentOn.value)
     if (activeSend === token) activeSend = null
     await sendingPromise
     scrollToBottom()
@@ -505,6 +768,54 @@ watch(
 
 .empty {
   padding-top: $space-12;
+  display: flex;
+  justify-content: center;
+}
+
+.chat-starter {
+  width: 100%;
+  max-width: 540px;
+  padding: $space-6;
+  border: 1px solid var(--app-border-light);
+  border-radius: $radius-md;
+  background: $color-bg-card;
+}
+
+.starter-title {
+  margin: 0 0 $space-1;
+  font-family: $font-family-serif;
+  font-size: 18px;
+  font-weight: 600;
+  color: $color-text;
+}
+
+.starter-desc {
+  margin: 0 0 $space-4;
+  font-size: $font-size-xs;
+  color: $color-text-secondary;
+}
+
+.starter-list {
+  display: flex;
+  flex-direction: column;
+  gap: $space-2;
+}
+
+.starter-chip {
+  padding: 9px 12px;
+  border: 1px solid var(--app-border-light);
+  border-left: 3px solid $color-primary;
+  border-radius: 4px;
+  background: $color-bg;
+  color: $color-text;
+  font-size: $font-size-sm;
+  text-align: left;
+  cursor: pointer;
+
+  &:hover {
+    border-color: $color-primary;
+    background: $color-primary-light;
+  }
 }
 
 .msg-row {
@@ -517,8 +828,9 @@ watch(
     .msg-bubble {
       background: $color-primary;
       color: #fff;
-      border-radius: $radius-lg $radius-lg $radius-sm $radius-lg;
-      padding: $space-3 $space-4;
+      border-radius: 6px;
+      padding: 10px 14px;
+      box-shadow: none;
     }
   }
 
@@ -528,18 +840,47 @@ watch(
     .msg-bubble {
       background: $color-bg-card;
       border: 1px solid var(--app-border-light);
-      border-radius: $radius-lg $radius-lg $radius-lg $radius-sm;
-      box-shadow: $shadow-card;
+      border-left: 3px solid $color-primary;
+      border-radius: 5px;
+      box-shadow: none;
     }
   }
 }
 
 .msg-bubble {
   min-width: 0;
-  max-width: 80%;
+  max-width: 84%;
   padding: $space-3 $space-4;
-  box-shadow: $shadow-card;
   word-break: break-word;
+}
+
+.refs-expand-btn {
+  margin-left: auto;
+  border: 0;
+  background: transparent;
+  color: $color-primary;
+  font-size: 12px;
+  cursor: pointer;
+
+  &:hover { text-decoration: underline; }
+}
+
+.ref-jump-btn {
+  margin-left: auto;
+  margin-right: 8px;
+  padding: 2px 8px;
+  border: 1px solid var(--app-border-light);
+  border-radius: 3px;
+  background: $color-bg;
+  color: $color-primary;
+  font-size: 11px;
+  cursor: pointer;
+  flex-shrink: 0;
+
+  &:hover {
+    border-color: $color-primary;
+    background: $color-primary-light;
+  }
 }
 
 .agent-status {
@@ -575,10 +916,135 @@ watch(
   }
 }
 
+.retrieval-meta-wrap {
+  margin-bottom: $space-2;
+}
+
+.retrieval-meta-pill {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-width: 100%;
+  padding: 3px 10px;
+  border: 1px solid var(--app-border-light);
+  border-radius: 999px;
+  background: $color-bg;
+  color: $color-text-secondary;
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+  transition: border-color $transition-fast, color $transition-fast;
+
+  &:hover,
+  &:focus-visible {
+    border-color: $color-primary;
+    color: $color-text;
+    outline: none;
+  }
+
+  .meta-icon {
+    font-size: 12px;
+    color: $color-primary;
+  }
+
+  .meta-summary {
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .meta-badge {
+    padding: 0 5px;
+    border: 1px solid var(--app-border-light);
+    border-radius: 4px;
+    background: $color-bg-card;
+    color: $color-primary;
+    font-size: 10px;
+    font-weight: 500;
+  }
+
+  .meta-elapsed {
+    color: $color-text-muted;
+    font-family: $font-family-mono;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .meta-arrow {
+    font-size: 11px;
+    color: $color-text-muted;
+    transition: transform $transition-fast;
+
+    &.rotated {
+      transform: rotate(180deg);
+    }
+  }
+}
+
+.retrieval-meta-detail {
+  margin-top: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--app-border-light);
+  border-radius: $radius-sm;
+  background: $color-bg;
+  color: $color-text-secondary;
+  font-size: 11px;
+  line-height: 1.5;
+
+  .meta-query-line {
+    margin-bottom: 4px;
+    color: $color-text;
+    word-break: break-word;
+  }
+
+  .meta-metrics {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .meta-metric {
+    color: $color-text-secondary;
+  }
+}
+
 .msg-content {
   line-height: 1.7;
   // 不用 pre-wrap:markdown 已渲染成 HTML,pre-wrap 会把标签间换行也显示,
   // 与 <p> 的 margin 叠加成双倍空行
+
+  :deep(.inline-cite-btn) {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    vertical-align: super;
+    margin: 0 2px;
+    padding: 0 5px;
+    min-width: 18px;
+    height: 17px;
+    border: 1px solid var(--app-border-light);
+    border-radius: 4px;
+    background: $color-primary-light;
+    color: $color-primary;
+    font-family: $font-family-mono;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    transition: background-color $transition-fast, border-color $transition-fast, color $transition-fast;
+
+    &:hover {
+      background: $color-primary;
+      border-color: $color-primary;
+      color: $color-on-primary;
+    }
+
+    &:focus-visible {
+      outline: 2px solid $color-primary;
+      outline-offset: 1px;
+    }
+  }
 }
 
 // 流式生成中的打字机光标
@@ -715,12 +1181,27 @@ watch(
   padding-top: $space-2;
 
   .refs-title {
-    display: inline-flex;
+    display: flex;
+    width: 100%;
     align-items: center;
     gap: $space-1;
     color: $color-text-muted;
     font-size: $font-size-xs;
     margin-bottom: $space-2;
+  }
+
+  .refs-expand-btn {
+    margin-left: auto;
+    border: 0;
+    background: transparent;
+    color: $color-primary;
+    font-size: $font-size-xs;
+    cursor: pointer;
+    padding: 2px 4px;
+
+    &:hover {
+      text-decoration: underline;
+    }
   }
 
   .ref-title {
@@ -733,6 +1214,24 @@ watch(
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    .ref-index-badge {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+      padding: 0 5px;
+      height: 18px;
+      border: 1px solid var(--app-border-light);
+      border-radius: 4px;
+      background: $color-primary-light;
+      color: $color-primary;
+      font-family: $font-family-mono;
+      font-size: 11px;
+      font-weight: 600;
+      line-height: 1;
+      font-variant-numeric: tabular-nums;
     }
 
     .ref-chunk-tag {
@@ -827,6 +1326,7 @@ watch(
     .toolbar-options {
       display: flex;
       align-items: center;
+      flex-wrap: wrap;
       gap: $space-3;
       min-height: 24px;
 
@@ -838,6 +1338,7 @@ watch(
       .toolbar-right {
         display: inline-flex;
         align-items: center;
+        gap: $space-2;
         margin-left: auto;
       }
     }

@@ -108,7 +108,12 @@
 
           <template v-else-if="detail">
             <header class="op-detail-head">
-              <h3 class="op-detail-title">{{ detail.title || t('outline.title') }}</h3>
+              <div class="op-detail-head-row">
+                <h3 class="op-detail-title">{{ detail.title || t('outline.title') }}</h3>
+                <el-button size="small" plain @click="askVisible = true">
+                  {{ t('chat.askChapter') }}
+                </el-button>
+              </div>
               <div class="op-detail-meta">
                 <el-tag size="small" type="info" effect="plain">
                   {{ t('outline.level') }} {{ detail.level }}
@@ -151,20 +156,32 @@
                 :image-size="72"
               />
 
-              <button
+              <div
                 v-for="chunk in detail.sourceChunks"
                 :key="chunk.chunkId"
-                type="button"
                 class="op-chunk"
-                @click="openSource"
+                role="button"
+                tabindex="0"
+                @click="openSource(chunk.preview)"
+                @keydown.enter.prevent="openSource(chunk.preview)"
               >
                 <span class="op-chunk-head">
                   <span class="op-chunk-index">{{ t('outline.chunkIndexLabel', { n: chunk.chunkIndex }) }}</span>
                   <span class="op-chunk-len">{{ t('outline.chunkLength', { n: chunk.contentLength }) }}</span>
                 </span>
                 <span class="op-chunk-preview">{{ chunk.preview || t('upload.noContent') }}</span>
-                <span class="op-chunk-action">{{ t('outline.viewOriginal') }}</span>
-              </button>
+                <span class="op-chunk-footer">
+                  <span class="op-chunk-action">{{ t('outline.viewOriginal') }}</span>
+                  <button
+                    v-if="waypointsProvider && chunk.preview"
+                    type="button"
+                    class="op-chunk-pin"
+                    @click.stop="pinChunk(chunk.preview)"
+                  >
+                    {{ t('waypoint.pinSelected') }}
+                  </button>
+                </span>
+              </div>
             </div>                </template>
               </section>
             </div>
@@ -183,11 +200,21 @@
 
     <!-- 复用 B-112 原文预览:点击溯源项打开该文件原文(不改 FilePreview 既有契约) -->
     <FilePreview ref="previewRef" />
+    <ContextualAskDrawer
+      v-model:visible="askVisible"
+      :knowledge-id="activeKnowledgeId"
+      :file-id="activeFileId"
+      :file-name="fileName"
+      :chapter-title="detail?.title || undefined"
+      :heading-path="detail?.headingPath || undefined"
+      :excerpt="detail?.sourceChunks?.[0]?.preview || undefined"
+      @open-source="openSourceFromRef"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, onBeforeUnmount, ref, watch } from 'vue'
 import axios from 'axios'
 import { useUserStore } from '@/stores/user'
 import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
@@ -196,6 +223,7 @@ import { Close, Fold, FullScreen, Loading, Refresh } from '@element-plus/icons-v
 import { getOutlineNodeDetail, getOutlineTree, rebuildOutline } from '@/api/outline'
 import type { OutlineNodeDetailVO, OutlineNodeVO } from '@/api/outline'
 import FilePreview from './FilePreview.vue'
+import ContextualAskDrawer from '@/features/chat/ContextualAskDrawer.vue'
 import ChapterSelfCheck from '@/features/learning/ChapterSelfCheck.vue'
 import LearningRecordPractice from '@/features/learning/LearningRecordPractice.vue'
 import type { LearningSource } from '@/api/learning'
@@ -209,6 +237,9 @@ import { useDrawerSize } from '@/composables/useDrawerSize'
  */
 const { t } = useI18n()
 const userStore = useUserStore()
+const waypointsProvider = inject<{
+  pinForFile: (opts: { fileId: number; excerpt: string }) => void
+} | null>('aikb-waypoints-provider', null)
 let alive = true
 let sessionGeneration = 0
 let treeController: AbortController | null = null
@@ -229,6 +260,8 @@ const studyAreas = computed(() => studyMode.value === 'reading' ? ['source', 'le
 
 const visible = ref(false)
 const activeFileId = ref<number | null>(null)
+const activeKnowledgeId = ref<number | null>(null)
+const askVisible = ref(false)
 const fileName = ref('')
 
 const treeLoading = ref(false)
@@ -275,10 +308,11 @@ function buildTree(nodes: OutlineNodeVO[]): OutlineTreeNode[] {
   return roots
 }
 
-function open(file: { id: number; fileName?: string }) {
+function open(file: { id: number; fileName?: string; knowledgeId?: number | null }) {
   if (!alive) return
   invalidateSession()
   activeFileId.value = file.id
+  activeKnowledgeId.value = file.knowledgeId ?? null
   fileName.value = file.fileName || `#${file.id}`
   visible.value = true
   resetDetail()
@@ -308,7 +342,9 @@ function invalidateSession() {
   sessionGeneration += 1
   treeSeq.value += 1
   resetDetail()
+  askVisible.value = false
   activeFileId.value = null
+  activeKnowledgeId.value = null
   treeData.value = []
   totalCount.value = 0
   treeLoading.value = false
@@ -332,6 +368,8 @@ function isCurrent(session: ReturnType<typeof currentSession>) {
 }
 
 function handleAuthChange() {
+  askVisible.value = false
+  activeKnowledgeId.value = null
   if (visible.value) visible.value = false
   else invalidateSession()
 }
@@ -453,11 +491,28 @@ async function onRebuild() {
   }
 }
 
-/** 打开溯源项:跳转该文件的原文预览(复用既有 FilePreview) */
-function openSource() {
+function stripPreviewEllipsis(preview: string): string {
+  return preview.endsWith('...') ? preview.slice(0, -3).trimEnd() : preview
+}
+
+/** 打开溯源项:携带切片预览精准滚动高亮对应段落(修复原版只跳文档顶部的问题) */
+function openSource(preview?: string | null) {
   const id = activeFileId.value ?? detail.value?.fileId ?? null
   if (id == null) return
-  previewRef.value?.open({ id, fileName: fileName.value })
+  const cleanPreview = preview ? stripPreviewEllipsis(preview) : ''
+  previewRef.value?.open({
+    id,
+    fileName: fileName.value,
+    locate: cleanPreview ? { content: cleanPreview, query: detail.value?.title || '' } : undefined,
+  })
+}
+
+function pinChunk(preview: string) {
+  const id = activeFileId.value ?? detail.value?.fileId ?? null
+  if (id == null || !waypointsProvider) return
+  const cleanPreview = stripPreviewEllipsis(preview)
+  if (!cleanPreview) return
+  waypointsProvider.pinForFile({ fileId: id, excerpt: cleanPreview })
 }
 
 function openLearningSource(source: LearningSource) {
@@ -465,6 +520,15 @@ function openLearningSource(source: LearningSource) {
     id: source.fileId,
     fileName: source.fileName || fileName.value,
     locate: { content: source.content, query: '' },
+  })
+}
+
+function openSourceFromRef(refItem: { fileId?: number; fileName?: string; content: string }) {
+  if (!refItem.fileId) return
+  previewRef.value?.open({
+    id: refItem.fileId,
+    fileName: refItem.fileName || fileName.value,
+    locate: refItem.content ? { content: refItem.content, query: detail.value?.title || '' } : undefined,
   })
 }
 
@@ -583,8 +647,16 @@ defineExpose({ open })
 .op-detail-head {
   margin-bottom: $space-3;
 
+  .op-detail-head-row {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: $space-2;
+    margin-bottom: $space-1;
+  }
+
   .op-detail-title {
-    margin: 0 0 $space-1;
+    margin: 0;
     font-size: $font-size-md;
     line-height: 1.4;
   }
@@ -722,7 +794,9 @@ defineExpose({ open })
 .op-chunk { padding: 14px 0; background: transparent; border-inline: 0; border-radius: 0; }
 .op-chunk:last-child { border-bottom: 0; padding-bottom: 0; margin-bottom: 0; }
 .op-chunk .op-chunk-preview { font-size: 15px; line-height: 1.8; }
-.op-chunk .op-chunk-action { display: inline-flex; min-height: 44px; align-items: center; }
+.op-chunk .op-chunk-footer { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.op-chunk .op-chunk-action { display: inline-flex; min-height: 36px; align-items: center; }
+.op-chunk .op-chunk-pin { padding: 3px 9px; border: 1px solid rgba(135, 91, 26, 0.35); border-radius: 4px; background: rgba(135, 91, 26, 0.08); color: $color-accent; font-size: 12px; cursor: pointer; &:hover { background: rgba(135, 91, 26, 0.16); } }
 .op-workbench.is-focus .op-area-learning :deep(.el-textarea__inner) { min-height: 210px !important; }
 @media (max-width: 1150px) { .op-tree { flex-basis: 170px; } .op-workbench, .op-workbench.is-focus { grid-template-columns: minmax(0, 1fr); gap: 20px; } }
 

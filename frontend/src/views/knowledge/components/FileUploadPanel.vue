@@ -15,6 +15,9 @@
         <div class="el-upload__tip">{{ t('upload.formatHint') }},{{ t('upload.sizeHint') }}</div>
       </template>
     </el-upload>
+    <p v-if="uploadLocked" class="upload-locked-hint" role="status">
+      {{ uploading ? t('upload.lockedUploading') : t('upload.lockedProcessing') }}
+    </p>
 
     <!-- 已选文件反馈:拖拽/选择后立即可见(否则用户不知道选没选上) -->
     <div v-if="selectedFile" class="selected-file">
@@ -350,6 +353,18 @@ async function onUpload() {
 
 .polling-alert {
   margin-top: $space-3;
+}
+
+.upload-locked-hint {
+  margin: $space-2 0 0;
+  padding: 6px 10px;
+  border: 1px solid var(--app-border-light);
+  border-left: 3px solid $color-accent;
+  border-radius: $radius-sm;
+  background: $color-bg;
+  color: $color-text-secondary;
+  font-size: $font-size-xs;
+  line-height: 1.5;
 }
 
 .selected-file {

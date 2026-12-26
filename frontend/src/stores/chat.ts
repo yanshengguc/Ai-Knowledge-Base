@@ -2,12 +2,13 @@ import { defineStore } from 'pinia'
 import { chat as apiChat, clearChat as apiClearChat } from '@/api/modules/knowledge'
 import { clearToken, getAuthContext, getToken, isAuthContextCurrent, type AuthContext } from '@/utils/auth'
 import router from '@/router'
-import type { ChatResponse, ToolTraceEvent } from '@/types/api'
+import type { ChatResponse, RetrievalMeta, ToolTraceEvent } from '@/types/api'
 
 export interface StreamRequest {
   message: string
   enableWebSearch: boolean
   enableAgent: boolean
+  knowledgeIds?: number[]
 }
 
 export interface MessageItem {
@@ -25,6 +26,8 @@ export interface MessageItem {
   /** 本轮回答发生了可重试的错误 */
   error?: boolean
   retryable?: boolean
+  /** 本轮回答的检索透明元数据 */
+  retrievalMeta?: RetrievalMeta
   /** 用于重新生成,不展示给用户 */
   request?: StreamRequest
 }
@@ -119,6 +122,12 @@ function createAssistantMessage(request: StreamRequest): MessageItem {
   }
 }
 
+function normalizeKnowledgeIds(knowledgeIds?: number[]): number[] | undefined {
+  if (!Array.isArray(knowledgeIds) || knowledgeIds.length === 0) return undefined
+  const unique = Array.from(new Set(knowledgeIds.filter((id) => typeof id === 'number' && Number.isFinite(id))))
+  return unique.length > 0 ? unique : undefined
+}
+
 export function toolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name
 }
@@ -143,7 +152,8 @@ export const useChatStore = defineStore('chat', {
       messagesOwner = context
       return context
     },
-    async send(message: string) {
+    async send(message: string, knowledgeIds?: number[]) {
+      const normalizedScope = normalizeKnowledgeIds(knowledgeIds)
       const context = this.syncAuthContext()
       this.messages.push({ id: createMessageId(), role: 'user', content: message })
       this.sending = true
@@ -155,10 +165,11 @@ export const useChatStore = defineStore('chat', {
       }
       this.messages.push(loadingMsg)
       try {
-        const res = await apiChat(message)
+        const res = await apiChat(message, normalizedScope)
         if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
         loadingMsg.content = res.data.answer
         loadingMsg.references = res.data.references
+        loadingMsg.retrievalMeta = res.data.retrievalMeta
         loadingMsg.loading = false
       } catch {
         if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
@@ -172,12 +183,15 @@ export const useChatStore = defineStore('chat', {
     },
 
     /** 流式发送(SSE 打字机效果):token 增量拼接 + 结束带引用来源;Agent 模式追加 tool 事件时间线 */
-    async sendStream(message: string, enableWebSearch = false, enableAgent = false) {
+    async sendStream(message: string, enableWebSearch = false, enableAgent = false, knowledgeIds?: number[]) {
       const context = this.syncAuthContext()
       if (activeRun) await this.stop()
       if (!isAuthContextCurrent(context)) { this.syncAuthContext(); return }
       if (this.sending) return
-      const request: StreamRequest = { message, enableWebSearch, enableAgent }
+      const normalizedScope = normalizeKnowledgeIds(knowledgeIds)
+      const request: StreamRequest = normalizedScope
+        ? { message, enableWebSearch, enableAgent, knowledgeIds: normalizedScope }
+        : { message, enableWebSearch, enableAgent }
       this.messages.push({ id: createMessageId(), role: 'user', content: message })
       const assistantMsg = createAssistantMessage(request)
       if (enableAgent) assistantMsg.toolCalls = []
@@ -303,6 +317,12 @@ export const useChatStore = defineStore('chat', {
               /* 忽略解析失败 */
             }
             assistantMsg.streaming = false
+          } else if (/^event:\s*meta$/m.test(evt)) {
+            try {
+              assistantMsg.retrievalMeta = JSON.parse(data) as RetrievalMeta
+            } catch {
+              /* 忽略解析失败 */
+            }
           } else if (/^event:\s*tool$/m.test(evt)) {
             try {
               if (!assistantMsg.toolCalls) assistantMsg.toolCalls = []

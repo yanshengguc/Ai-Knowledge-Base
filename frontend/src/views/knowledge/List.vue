@@ -8,7 +8,7 @@
       </div>
     </div>
 
-    <!-- 工具条:搜索 + 分类筛选 -->
+    <!-- 工具条:搜索 + 分类筛选 + 视图胶囊筛选/排序 -->
     <div class="toolbar">
       <el-input
         v-model="keyword"
@@ -20,6 +20,33 @@
       <el-select v-model="categoryFilter" clearable :placeholder="t('knowledge.allCategories')" class="category-select">
         <el-option v-for="c in categories" :key="c" :label="c" :value="c" />
       </el-select>
+      <div class="toolbar-view-controls">
+        <div class="view-pills" role="tablist">
+          <button
+            v-for="pill in viewModeOptions"
+            :key="pill.value"
+            type="button"
+            class="view-pill"
+            :class="{ active: viewMode === pill.value }"
+            @click="viewMode = pill.value"
+          >
+            {{ pill.label }}
+          </button>
+        </div>
+        <div class="view-pills view-sorts">
+          <span class="sort-caption">{{ t('knowledge.sortLabel') }}</span>
+          <button
+            v-for="opt in sortModeOptions"
+            :key="opt.value"
+            type="button"
+            class="view-pill"
+            :class="{ active: sortMode === opt.value }"
+            @click="sortMode = opt.value"
+          >
+            {{ opt.label }}
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- 加载骨架 -->
@@ -43,40 +70,78 @@
     <!-- 空态/筛选无结果态 -->
     <div v-else-if="list.length === 0" class="empty">
       <el-empty :description="hasFilters ? t('knowledge.noResults') : t('knowledge.empty')">
-        <el-button v-if="hasFilters" @click="clearFilters">{{ t('knowledge.clearFilters') }}</el-button>
-        <el-button v-else type="primary" @click="dialogVisible = true">{{ t('knowledge.createTitle') }}</el-button>
+        <template v-if="!hasFilters">
+          <p class="empty-guide-hint">{{ t('knowledge.emptyHint') }}</p>
+          <el-button type="primary" @click="dialogVisible = true">{{ t('knowledge.createTitle') }}</el-button>
+        </template>
+        <el-button v-else @click="clearFilters">{{ t('knowledge.clearFilters') }}</el-button>
       </el-empty>
     </div>
 
-    <!-- 列表 -->
+    <!-- 列表：书脊索引卡（左侧学科书脊线 + 真实资料/跳转点/通关进度元信息，去 AI 模板化空卡） -->
     <div v-else>
-    <div class="grid">
-      <article v-for="item in list" :key="item.id" class="card">
+    <div v-if="visibleList.length === 0" class="empty">
+      <el-empty :description="t('knowledge.viewFilterEmpty')">
+        <el-button @click="resetViewFilters">{{ t('knowledge.resetViewFilter') }}</el-button>
+      </el-empty>
+    </div>
+    <div v-else class="grid">
+      <article
+        v-for="item in visibleList"
+        :key="item.id"
+        class="card"
+        :style="{ '--book-spine': spineColor(item.category) }"
+      >
         <button
           type="button"
           class="card-main"
           :aria-label="t('knowledge.openItem', { name: item.title })"
           @click="openItem(item.id)"
         >
+          <div class="card-top-row">
+            <span class="card-cat">{{ item.category || t('knowledge.uncategorized') }}</span>
+          </div>
           <div class="card-title">{{ item.title }}</div>
+          <div v-if="hasBookStats(item)" class="card-stats">
+            <span v-if="item.fileCount != null">{{ t('knowledge.fileCountMeta', { n: item.fileCount }) }}</span>
+            <span v-if="item.waypointCount" class="stat-waypoint">{{ t('knowledge.waypointCountMeta', { n: item.waypointCount }) }}</span>
+            <span v-if="item.questTotal" class="stat-quest">
+              {{ t('knowledge.questProgressMeta', { m: item.questMastered || 0, t: item.questTotal }) }}
+            </span>
+          </div>
+          <div v-if="item.questTotal" class="card-progress-track" aria-hidden="true">
+            <span
+              class="card-progress-fill"
+              :style="{ width: `${Math.min(100, Math.round(((item.questMastered || 0) / item.questTotal) * 100))}%` }"
+            />
+          </div>
         </button>
         <div class="card-footer">
           <div class="card-meta">
-            <el-tag size="small" :type="categoryTagType(item.category)" effect="light">{{ item.category || t('knowledge.uncategorized') }}</el-tag>
             <span class="card-time">{{ formatCardTime(item.updateTime) }}</span>
           </div>
-          <el-button
-            class="card-delete"
-            text
-            type="danger"
-            size="small"
-            :icon="Delete"
-            :disabled="isDeleting(item.id)"
-            :aria-label="t('common.delete')"
-            @click.stop="onDelete(item)"
-          >
-            {{ t('common.delete') }}
-          </el-button>
+          <div class="card-footer-actions">
+            <el-button
+              text
+              size="small"
+              class="card-map-link"
+              @click.stop="router.push({ path: '/graph', query: { focus: `k-${item.id}` } })"
+            >
+              {{ t('knowledge.mapLocate') }}
+            </el-button>
+            <el-button
+              class="card-delete"
+              text
+              type="danger"
+              size="small"
+              :icon="Delete"
+              :disabled="isDeleting(item.id)"
+              :aria-label="t('common.delete')"
+              @click.stop="onDelete(item)"
+            >
+              {{ t('common.delete') }}
+            </el-button>
+          </div>
         </div>
       </article>
     </div>
@@ -127,7 +192,6 @@ import {
 import request from '@/api/request'
 import type { KnowledgeVO } from '@/types/api'
 import { useI18n } from 'vue-i18n'
-import { categoryTagType } from '@/utils/category'
 import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth'
 
 const router = useRouter()
@@ -171,6 +235,41 @@ const loadError = ref(false)
 const hasFilters = computed(() => !!keyword.value.trim() || !!categoryFilter.value)
 // 分类为自由文本,下拉候选由后端 distinct 聚合(B-130);失败仅降级为无选项,不影响列表主体
 const categories = ref<string[]>([])
+type ViewModeFilter = 'all' | 'waypoints' | 'studying'
+type SortMode = 'recent' | 'waypoints' | 'progress'
+const viewMode = ref<ViewModeFilter>('all')
+const sortMode = ref<SortMode>('recent')
+const viewModeOptions = computed(() => [
+  { value: 'all' as const, label: t('knowledge.viewFilterAll') },
+  { value: 'waypoints' as const, label: t('knowledge.viewFilterWaypoints') },
+  { value: 'studying' as const, label: t('knowledge.viewFilterStudying') },
+])
+const sortModeOptions = computed(() => [
+  { value: 'recent' as const, label: t('knowledge.sortRecent') },
+  { value: 'waypoints' as const, label: t('knowledge.sortWaypoints') },
+  { value: 'progress' as const, label: t('knowledge.sortProgress') },
+])
+function questRatio(item: KnowledgeVO): number {
+  return item.questTotal ? (item.questMastered || 0) / item.questTotal : -1
+}
+const visibleList = computed(() => {
+  const base = list.value.filter((item) => {
+    if (viewMode.value === 'waypoints') return (item.waypointCount ?? 0) > 0
+    if (viewMode.value === 'studying') return (item.questTotal ?? 0) > 0 && (item.questMastered ?? 0) < (item.questTotal ?? 0)
+    return true
+  })
+  if (sortMode.value === 'waypoints') {
+    return [...base].sort((a, b) => (b.waypointCount ?? 0) - (a.waypointCount ?? 0))
+  }
+  if (sortMode.value === 'progress') {
+    return [...base].sort((a, b) => questRatio(b) - questRatio(a))
+  }
+  return base
+})
+function resetViewFilters() {
+  viewMode.value = 'all'
+  sortMode.value = 'recent'
+}
 
 interface ListRead { context: ReturnType<typeof getAuthContext>; controller: AbortController }
 let activePage: ListRead | null = null
@@ -254,6 +353,7 @@ const unsubscribeAuth = onAuthChange(context => {
   createSession += 1
   dialogVisible.value = false
   clearCreateDraft()
+  resetViewFilters()
   // While List is visible, a new token comes from another tab; show that account's first page.
   if (!context.token) return
   page.value = 1
@@ -276,6 +376,19 @@ function createDraftUnchanged(write: CreateWrite) {
 const rules: FormRules = {
   title: [{ required: true, message: t('knowledge.nameRequired'), trigger: 'blur' }],
   content: [{ required: true, message: t('knowledge.contentRequired'), trigger: 'blur' }],
+}
+
+const SPINE_PALETTE = ['#314b73', '#3a6a58', '#875b1a', '#3a7178', '#6b4e6b', '#8b423a']
+
+function spineColor(category?: string): string {
+  if (!category) return '#8191a7'
+  let hash = 0
+  for (let i = 0; i < category.length; i++) hash = (hash * 31 + category.charCodeAt(i)) >>> 0
+  return SPINE_PALETTE[hash % SPINE_PALETTE.length]
+}
+
+function hasBookStats(item: KnowledgeVO): boolean {
+  return item.fileCount != null || !!item.waypointCount || !!item.questTotal
 }
 
 function formatCardTime(value?: string): string {
@@ -493,26 +606,27 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  min-height: 118px;
-  padding: $space-4 $space-4 $space-3;
+  min-height: 132px;
+  padding: $space-4 $space-4 $space-2;
   background: $color-bg-card;
-  border-radius: $radius-md;
-  box-shadow: $shadow-card;
+  border-radius: 5px;
   border: 1px solid var(--app-border-light);
-  transition: box-shadow 0.2s, border-color 0.2s, transform 0.2s;
+  border-left: 3px solid var(--book-spine, $color-primary);
+  transition: border-color 0.16s ease;
 
   &:hover, &:focus-within {
     border-color: var(--app-primary-light-5, #8191a7);
-    box-shadow: $shadow-pop;
-    transform: translateY(-1px);
+    border-left-color: var(--book-spine, $color-primary);
   }
 }
 
 .card-main {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   width: 100%;
   flex: 1;
-  padding: 0 0 $space-3;
+  padding: 0 0 $space-2;
   border: 0;
   background: transparent;
   color: inherit;
@@ -527,8 +641,26 @@ onBeforeUnmount(() => {
   }
 }
 
+.card-top-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: $space-2;
+  font-size: 11px;
+  color: $color-text-muted;
+}
+
+.card-cat {
+  font-weight: 500;
+  color: $color-text-secondary;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .card-title {
-  font-size: 15px;
+  font-family: $font-family-serif;
+  font-size: 16px;
   font-weight: 600;
   line-height: 1.45;
   display: -webkit-box;
@@ -540,13 +672,46 @@ onBeforeUnmount(() => {
   margin-bottom: 0;
 }
 
+.card-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: $color-text-secondary;
+
+  .stat-waypoint { color: $color-accent; }
+  .stat-quest { color: $color-success; }
+}
+
+.card-progress-track {
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: $color-muted;
+  overflow: hidden;
+}
+
+.card-progress-fill {
+  display: block;
+  height: 100%;
+  background: $color-success;
+}
+
 .card-footer {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: $space-2;
-  padding-top: $space-2;
+  padding-top: 6px;
   border-top: 1px solid var(--app-border-light);
+}
+
+.card-time {
+  color: $color-text-muted;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
 }
 
 .card-meta {
@@ -563,6 +728,14 @@ onBeforeUnmount(() => {
   }
 }
 
+.card-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.card-map-link,
 .card-delete {
   flex-shrink: 0;
   opacity: 0;
@@ -582,6 +755,13 @@ onBeforeUnmount(() => {
   padding: $space-12 0;
 }
 
+.empty-guide-hint {
+  margin: 0 0 $space-3;
+  color: $color-text-secondary;
+  font-size: $font-size-xs;
+  line-height: 1.6;
+}
+
 .toolbar {
   display: flex;
   align-items: center;
@@ -596,6 +776,51 @@ onBeforeUnmount(() => {
 
   .category-select {
     width: 160px;
+  }
+
+  .toolbar-view-controls {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: $space-2 $space-3;
+    margin-left: auto;
+  }
+
+  .view-pills {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+
+  .sort-caption {
+    font-size: 11px;
+    color: $color-text-muted;
+    margin-right: 2px;
+  }
+
+  .view-pill {
+    padding: 4px 10px;
+    border: 1px solid var(--app-border-light);
+    border-radius: 999px;
+    background: $color-bg-card;
+    color: $color-text-secondary;
+    font: inherit;
+    font-size: $font-size-xs;
+    cursor: pointer;
+    transition: border-color $transition-fast, background-color $transition-fast, color $transition-fast;
+
+    &:hover {
+      border-color: $color-primary;
+      color: $color-text;
+    }
+
+    &.active {
+      border-color: $color-primary;
+      background: $color-primary;
+      color: $color-on-primary;
+      font-weight: 500;
+    }
   }
 }
 

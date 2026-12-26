@@ -6,7 +6,7 @@ import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import { parse, compileScript, compileTemplate } from '@vue/compiler-sfc'
-import { createRenderer, defineComponent, h, nextTick } from 'vue'
+import { createRenderer, defineComponent, h, nextTick, reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -66,16 +66,19 @@ for (const [name, relative] of Object.entries(paths)) {
     if (dependency === '@/utils/auth') return line.replace(/['"][^'"]+['"];?$/, JSON.stringify(urls.auth))
     if (dependency === '@/stores/chat') return line.replace(/['"][^'"]+['"];?$/, JSON.stringify(storeUrl))
     if (['vue', 'pinia'].includes(dependency)) return line.replace(/['"][^'"]+['"];?$/, JSON.stringify(import.meta.resolve(dependency)))
+    if (dependency === 'vue-router') return 'const useRoute = () => globalThis.__chatViewFixture.route; const useRouter = () => globalThis.__chatViewFixture.router;'
     if (dependency === '@element-plus/icons-vue') {
       return 'const StubIcon={render:()=>null},ArrowDown=StubIcon,Clock=StubIcon,CollectionTag=StubIcon,DataAnalysis=StubIcon,Delete=StubIcon,Document=StubIcon,DocumentCopy=StubIcon,RefreshRight=StubIcon,Search=StubIcon,SetUp=StubIcon,VideoPause=StubIcon;'
     }
     if (dependency === '@/api/modules/chat') return 'const getChatHistory = (signal) => globalThis.__chatViewFixture.getChatHistory(signal);'
     if (dependency === '@/utils/markdown') return 'const renderMarkdown = (s) => String(s || "");'
-    if (dependency === 'vue-i18n') return 'const useI18n = () => ({ t: (key) => key });'
+    if (dependency === 'vue-i18n') return 'const useI18n = () => ({ t: (key, params) => params ? Object.entries(params).reduce((s, [k, v]) => s + " " + k + "=" + v, key) : key });'
+    if (dependency === './components/ChatScopePicker.vue') return 'const ChatScopePicker = { props: ["modelValue"], emits: ["update:modelValue"], render: () => null };'
     if (dependency === './components/SaveAsNoteDialog.vue') return 'const SaveAsNoteDialog = { render: () => null };'
     if (dependency === './components/TokenUsageStrip.vue') return 'const TokenUsageStrip = { render: () => null };'
     if (dependency === '@/features/locate/SelectionLocateButton.vue') return 'const SelectionLocateButton = { render: () => null };'
-    if (dependency === '@/features/locate/KnowledgeLocatePanel.vue') return 'const KnowledgeLocatePanel = { setup(_p, { expose }) { expose({ locate: () => {} }); return () => null } };'
+    if (dependency === '@/features/locate/KnowledgeLocatePanel.vue') return 'const KnowledgeLocatePanel = { setup(_p, { expose }) { expose({ locate: () => {}, openFile: (opts) => globalThis.__chatViewFixture.openFile?.(opts) }); return () => null } };'
+    if (dependency === '@/features/memory/MemoryProfileDrawer.vue') return 'const MemoryProfileDrawer = { props: ["visible"], emits: ["update:visible", "ask-in-chat"], render: () => null };'
     if (dependency === '@/composables/useTextSelection') {
       return 'const useTextSelection = () => ({ visible: ref(false), x: ref(0), top: ref(0), bottom: ref(0), text: ref(""), clearSelection: () => {} });'
     }
@@ -122,23 +125,36 @@ try {
 
   async function fixture(options = {}) {
     globalThis.localStorage = memory()
-    auth.setToken(options.token ?? 'A')
+    if (options.token === null) auth.clearToken()
+    else auth.setToken(options.token ?? 'A')
     setActivePinia(createPinia())
     const chatStore = useChatStore()
     const state = {
       chatStore,
+      route: reactive({ query: { ...(options.query ?? {}) } }),
+      router: {
+        replaceCalls: [],
+        replace: loc => {
+          state.router.replaceCalls.push(loc)
+          if (loc && typeof loc === 'object' && 'query' in loc) {
+            state.route.query = { ...(loc.query || {}) }
+          }
+        },
+      },
       messages: [],
       closedBoxes: 0,
       dialogs: [],
       stopCalls: [],
       sendStreamCalls: [],
       clearCalls: [],
+      openFileCalls: [],
       syncCalls: 0,
       unmounted: false,
       stopHandler: () => Promise.resolve(true),
       sendStreamHandler: () => Promise.resolve(),
       clearHandler: () => Promise.resolve(),
       getChatHistory: () => Promise.resolve({ data: [] }),
+      openFile: opts => state.openFileCalls.push(opts),
     }
     state.syncAuthContext = () => { state.syncCalls += 1 }
     state.stop = (...args) => { state.stopCalls.push(args); return state.stopHandler(...args) }
@@ -380,6 +396,200 @@ try {
       assert.equal(t3.closedBoxes, closedAfterSettle, 'unmount after settled confirm must not call ElMessageBox.close')
     } finally {
       await t3.end()
+    }
+  })
+
+  await test('selectedKnowledgeIds are passed to sendStream when non-empty, omitted when empty, and cleared on auth change', async () => {
+    const t = await fixture({ token: 'A' })
+    try {
+      t.vm.selectedKnowledgeIds = [12, 34]
+      t.vm.input = 'scoped question'
+      await t.vm.onSend()
+      assert.equal(t.sendStreamCalls.length, 1)
+      assert.deepEqual(t.sendStreamCalls[0], ['scoped question', false, false, [12, 34]])
+
+      t.vm.selectedKnowledgeIds = []
+      t.vm.input = 'unscoped question'
+      await t.vm.onSend()
+      assert.equal(t.sendStreamCalls.length, 2)
+      assert.deepEqual(t.sendStreamCalls[1], ['unscoped question', false, false])
+
+      t.vm.selectedKnowledgeIds = [99]
+      auth.setToken('B')
+      await turn()
+      assert.deepEqual(t.vm.selectedKnowledgeIds, [])
+    } finally {
+      await t.end()
+    }
+  })
+
+  await test('renderMessageContent replaces valid inline [n] citations, escapes title, skips code/pre/a/button, and preserves out-of-range [n]', async () => {
+    const t = await fixture()
+    try {
+      const refs = [
+        { knowledgeId: 1, fileId: 101, fileName: 'Doc "A" <1>', chunkIndex: 4, content: 'chunk-4', score: 0.9 },
+        { knowledgeId: 2, fileId: 102, fileName: 'Doc B', content: 'chunk-b', score: 0.8 },
+      ]
+      const assistantMsg = {
+        id: 'a1',
+        role: 'assistant',
+        content: 'See [1][2] and [9] and [0]; skip <code>arr[1]</code>, <pre><code>arr[2]</code></pre>, <a href="#">link[1]</a>, <button type="button">btn[2]</button>.',
+        references: refs,
+      }
+      const rendered = t.vm.renderMessageContent(assistantMsg)
+      assert.ok(rendered.includes('<button type="button" class="inline-cite-btn" data-cite-idx="0" title="chat.citeTooltip source=Doc &quot;A&quot; &lt;1&gt; #4">[1]</button>'))
+      assert.ok(rendered.includes('<button type="button" class="inline-cite-btn" data-cite-idx="1" title="chat.citeTooltip source=Doc B">[2]</button>'))
+      assert.ok(rendered.includes('and [9] and [0];'))
+      assert.ok(rendered.includes('<code>arr[1]</code>'))
+      assert.ok(rendered.includes('<pre><code>arr[2]</code></pre>'))
+      assert.ok(rendered.includes('<a href="#">link[1]</a>'))
+      assert.ok(rendered.includes('<button type="button">btn[2]</button>'))
+
+      const userMsg = { id: 'u1', role: 'user', content: 'Question [1]', references: refs }
+      assert.equal(t.vm.renderMessageContent(userMsg), 'Question [1]')
+
+      const noRefsMsg = { id: 'a2', role: 'assistant', content: 'Answer [1]' }
+      assert.equal(t.vm.renderMessageContent(noRefsMsg), 'Answer [1]')
+    } finally {
+      await t.end()
+    }
+  })
+
+  await test('onMessageContentClick invokes openFile on valid citation button and ignores invalid targets', async () => {
+    const t = await fixture()
+    try {
+      const msg = {
+        id: 'a3',
+        role: 'assistant',
+        content: 'See [1][2]',
+        references: [
+          { knowledgeId: 1, fileId: 101, fileName: 'Doc A', chunkIndex: 1, content: 'chunk-a', score: 0.9 },
+          { knowledgeId: 2, fileId: 102, fileName: 'Doc B', content: 'chunk-b', score: 0.8 },
+        ],
+      }
+      t.vm.onMessageContentClick({ target: { getAttribute: (name) => (name === 'data-cite-idx' ? '1' : null) } }, msg)
+      assert.equal(t.openFileCalls.length, 1)
+      assert.deepEqual(t.openFileCalls[0], { id: 102, fileName: 'Doc B', locate: { content: 'chunk-b', query: '' } })
+
+      // Clicking out-of-range or non-citation target does nothing
+      t.vm.onMessageContentClick({ target: { getAttribute: (name) => (name === 'data-cite-idx' ? '9' : null) } }, msg)
+      t.vm.onMessageContentClick({ target: { getAttribute: () => null } }, msg)
+      assert.equal(t.openFileCalls.length, 1)
+    } finally {
+      await t.end()
+    }
+  })
+
+  await test('retrieval meta pill renders summary badges and toggles detail panel on click', async () => {
+    const t = await fixture()
+    const walk = (node, list = []) => {
+      if (!node) return list
+      list.push(node)
+      if (Array.isArray(node.children)) node.children.forEach(c => walk(c, list))
+      return list
+    }
+    const textOf = node => {
+      if (!node) return ''
+      if (node.type === '#text') return node.text || ''
+      if (typeof node.text === 'string') return node.text
+      return (node.children || []).map(textOf).join('')
+    }
+    try {
+      t.chatStore.messages = [
+        { id: 'u-meta', role: 'user', content: 'follow-up question' },
+        {
+          id: 'a-meta',
+          role: 'assistant',
+          content: 'grounded answer',
+          retrievalMeta: {
+            vectorHits: 7,
+            bm25Hits: 3,
+            reranked: true,
+            treeBoostHits: 2,
+            finalCount: 4,
+            cacheHit: false,
+            scopedCount: 2,
+            elapsedMs: 128,
+            rewrittenQuery: 'expanded search term',
+          },
+        },
+      ]
+      await turn()
+      const all = () => walk(t.host)
+      const wrap = all().find(n => String(n.props?.class || '').includes('retrieval-meta-wrap'))
+      assert.ok(wrap, 'retrieval-meta-wrap must render when retrievalMeta exists')
+      const pill = all().find(n => n.type === 'button' && String(n.props?.class || '').includes('retrieval-meta-pill'))
+      assert.ok(pill, 'retrieval-meta-pill button must render')
+      const summary = textOf(pill)
+      assert.ok(summary.includes('chat.metaHits n=4'))
+      assert.ok(summary.includes('chat.metaRewritten'))
+      assert.ok(summary.includes('chat.metaScoped n=2'))
+      assert.ok(summary.includes('chat.metaElapsed ms=128'))
+      assert.equal(all().some(n => String(n.props?.class || '').includes('retrieval-meta-detail')), false, 'detail must be collapsed initially')
+
+      pill.props.onClick()
+      await turn()
+      const detail = all().find(n => String(n.props?.class || '').includes('retrieval-meta-detail'))
+      assert.ok(detail, 'retrieval-meta-detail must expand on click')
+      const detailText = textOf(detail)
+      assert.ok(detailText.includes('chat.metaRewrittenQuery q=expanded search term'))
+      assert.ok(detailText.includes('chat.metaVectorHits n=7'))
+      assert.ok(detailText.includes('chat.metaBm25Hits n=3'))
+      assert.ok(detailText.includes('chat.metaReranked'))
+      assert.ok(detailText.includes('chat.metaTreeBoostHits n=2'))
+      assert.ok(detailText.includes('chat.metaCacheMiss'))
+      assert.ok(detailText.includes('chat.metaElapsed ms=128'))
+
+      pill.props.onClick()
+      await turn()
+      assert.equal(all().some(n => String(n.props?.class || '').includes('retrieval-meta-detail')), false, 'detail must collapse on second click')
+    } finally {
+      await t.end()
+    }
+  })
+
+  await test('deep-link query preselects valid unique knowledgeId (<=50), prefills q (<=2000), clears query via router.replace, and auth change does not reread old scope', async () => {
+    const manyIds = Array.from({ length: 60 }, (_, i) => i + 1).join(',')
+    const longQ = 'Q'.repeat(2100)
+    const t = await fixture({
+      token: 'A',
+      query: { knowledgeId: `12,abc,0,-5,34,12,${manyIds}`, q: longQ, keep: 'yes' },
+    })
+    try {
+      assert.equal(t.vm.selectedKnowledgeIds.length, 50)
+      assert.equal(t.vm.selectedKnowledgeIds[0], 12)
+      assert.equal(t.vm.selectedKnowledgeIds[1], 34)
+      assert.ok(!t.vm.selectedKnowledgeIds.includes(0))
+      assert.ok(!t.vm.selectedKnowledgeIds.includes(-5))
+      assert.equal(t.vm.input.length, 2000)
+      assert.equal(t.router.replaceCalls.length, 1)
+      assert.deepEqual(t.route.query, { keep: 'yes' })
+
+      t.vm.expandedRefMsgs = new Set(['m1'])
+      t.vm.expandedMetaMsgs = new Set(['m2'])
+      auth.setToken('B')
+      await turn()
+      assert.deepEqual(t.vm.selectedKnowledgeIds, [])
+      assert.equal(t.vm.input, '')
+      assert.equal(t.vm.expandedRefMsgs.size, 0)
+      assert.equal(t.vm.expandedMetaMsgs.size, 0)
+    } finally {
+      await t.end()
+    }
+  })
+
+  await test('signed-out mount does not consume deep-link query params', async () => {
+    const t = await fixture({
+      token: null,
+      query: { knowledgeId: '7,8', q: 'secret question' },
+    })
+    try {
+      assert.deepEqual(t.vm.selectedKnowledgeIds, [])
+      assert.equal(t.vm.input, '')
+      assert.equal(t.router.replaceCalls.length, 0)
+      assert.deepEqual(t.route.query, { knowledgeId: '7,8', q: 'secret question' })
+    } finally {
+      await t.end()
     }
   })
 } finally {

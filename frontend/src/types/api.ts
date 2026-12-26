@@ -24,6 +24,10 @@ export interface KnowledgeVO {
   content?: string
   createTime?: string
   updateTime?: string
+  fileCount?: number
+  waypointCount?: number
+  questTotal?: number
+  questMastered?: number
 }
 
 export interface KnowledgeDetailVO extends KnowledgeVO {
@@ -69,6 +73,14 @@ export interface FileContentVO {
   content?: string | null
 }
 
+/** 网页 URL 一键抓取入库结果 */
+export interface UrlImportResultVO {
+  title: string
+  sourceUrl: string
+  contentLength: number
+  preview?: string
+}
+
 /** B-110 知识定位:选中文本经 RAG 检索命中的原文片段(未命中返回空数组) */
 export interface ChunkHitVO {
   fileId: number
@@ -91,9 +103,23 @@ export interface SearchResult {
   chunkIndex?: number
 }
 
+/** 问答检索透明元数据(SSE meta 事件 / ChatResponse.retrievalMeta) */
+export interface RetrievalMeta {
+  vectorHits: number
+  bm25Hits: number
+  reranked: boolean
+  treeBoostHits: number
+  finalCount: number
+  cacheHit: boolean
+  scopedCount: number
+  elapsedMs: number
+  rewrittenQuery?: string
+}
+
 export interface ChatResponse {
   answer: string
   references: SearchResult[]
+  retrievalMeta?: RetrievalMeta
 }
 
 /** Agent 模式工具调用轨迹(SSE tool 事件载荷) */
@@ -104,7 +130,9 @@ export interface ToolTraceEvent {
   summary: string
 }
 
-// 知识图谱(GET /graph)
+export type QuestState = 'unexplored' | 'in_progress' | 'due' | 'mastered'
+
+// 知识图谱 / 任务书地图(GET /graph)
 export interface GraphNodeVO {
   /** "k-{知识id}" / "f-{文件id}",避免两类节点 id 撞号 */
   id: string
@@ -116,18 +144,70 @@ export interface GraphNodeVO {
   status?: string
   fileType?: string
   category?: string
+  questState?: QuestState
+  recordCount?: number
+  answeredCount?: number
+  dueCount?: number
+  waypointCount?: number
 }
 
 export interface GraphEdgeVO {
   source: string
   target: string
-  /** structure(归属) | similar(向量相似) */
-  type: 'structure' | 'similar'
-  /** similar 边 = 余弦相似度(0~1);structure 边恒为 1.0 */
+  /** structure(归属) | similar(向量相似) | waypoint(自定义跳转链) */
+  type: 'structure' | 'similar' | 'waypoint'
+  /** similar 边 = 余弦相似度(0~1);structure/waypoint 边恒为 1.0 */
   weight: number
+  label?: string
+  sourceWaypointId?: number
+  targetWaypointId?: number
+  sourceTitle?: string
+  sourceExcerpt?: string
+  targetTitle?: string
+  targetExcerpt?: string
 }
 
 export interface GraphVO {
   nodes: GraphNodeVO[]
   edges: GraphEdgeVO[]
+}
+
+// 自定义跳转点(Waypoint)
+export type WaypointTag = 'concept' | 'pitfall' | 'prerequisite' | 'exam' | string
+
+export interface WaypointVO {
+  id: number
+  knowledgeId: number
+  knowledgeTitle?: string
+  fileId: number
+  fileName?: string
+  title: string
+  excerpt: string
+  note?: string | null
+  tag: WaypointTag
+  targetWaypointId?: number | null
+  targetTitle?: string | null
+  targetFileId?: number | null
+  targetFileName?: string | null
+  targetExcerpt?: string | null
+  sortOrder?: number
+  createdAt?: string
+  updatedAt?: string
+}
+
+export interface WaypointCreateDTO {
+  fileId: number
+  title: string
+  excerpt: string
+  note?: string
+  tag?: WaypointTag
+  targetWaypointId?: number | null
+}
+
+export interface WaypointUpdateDTO {
+  title?: string
+  note?: string
+  tag?: WaypointTag
+  targetWaypointId?: number | null
+  clearTarget?: boolean
 }

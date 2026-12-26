@@ -428,5 +428,51 @@ try {
     assert.equal(chat.messages[1].content, '错误雪结束')
     assert.equal(chat.sending, false)
   })
+
+  await test('SSE event:meta populates retrievalMeta without marking completed or altering loading/streaming/content', async () => {
+    globalThis.__authContext = { token: 'ok-meta', generation: 190 }
+    const meta = {
+      vectorHits: 6,
+      bm25Hits: 4,
+      reranked: true,
+      treeBoostHits: 2,
+      finalCount: 5,
+      cacheHit: false,
+      scopedCount: 1,
+      elapsedMs: 142,
+      rewrittenQuery: 'rewritten query',
+    }
+
+    // 1) Normal stream: event:meta before tokens and refs
+    let streamController
+    globalThis.fetch = async (url) => String(url).endsWith('/runs') ? json({ runId: 'meta-ok' })
+      : new Response(new ReadableStream({ start(c) { streamController = c } }), { headers: { 'Content-Type': 'text/event-stream' } })
+    const chat = await store()
+    const sending = chat.sendStream('q', false, false, [12])
+    await turn(); assert.ok(streamController)
+    streamController.enqueue(new TextEncoder().encode(`event:meta\ndata:${JSON.stringify(meta)}\n\n`))
+    await turn()
+    assert.deepEqual(chat.messages[1].retrievalMeta, meta)
+    assert.equal(chat.messages[1].loading, true, 'event:meta alone must not end loading')
+    assert.equal(chat.messages[1].streaming, false, 'event:meta alone must not enter streaming')
+    assert.equal(chat.messages[1].content, '', 'event:meta must not append to content')
+
+    streamController.enqueue(new TextEncoder().encode('event:token\ndata:answer\n\nevent:refs\ndata:[]\n\n'))
+    streamController.close()
+    await sending
+    assert.equal(chat.messages[1].content, 'answer')
+    assert.deepEqual(chat.messages[1].retrievalMeta, meta)
+    assert.equal(chat.messages[1].error, false)
+    assert.equal(chat.sending, false)
+
+    // 2) event:meta followed by EOF without event:refs must still fail as interrupted (completed stays false)
+    globalThis.fetch = async (url) => String(url).endsWith('/runs') ? json({ runId: 'meta-eof' })
+      : String(url).endsWith('/cancel') ? json({ status: 'stopped' })
+      : new Response(`event:meta\ndata:${JSON.stringify(meta)}\n\n`, { headers: { 'Content-Type': 'text/event-stream' } })
+    const chatEof = await store()
+    await chatEof.sendStream('q2')
+    assert.deepEqual(chatEof.messages[1].retrievalMeta, meta)
+    assert.equal(chatEof.messages[1].error, true, 'event:meta must not satisfy completed before EOF')
+  })
 } finally { await rm(entry, { force: true }) }
 if (failures) process.exitCode = 1

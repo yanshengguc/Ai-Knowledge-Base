@@ -32,9 +32,17 @@
             <span v-else>{{ seg.text }}</span>
           </template>
         </p>
-        <el-button size="small" type="primary" text :icon="View" @click="viewOriginal(hit)">
-          {{ t('locate.viewOriginal') }}
-        </el-button>
+        <div class="locate-item-actions">
+          <el-button size="small" type="primary" text :icon="View" @click="viewOriginal(hit)">
+            {{ t('locate.viewOriginal') }}
+          </el-button>
+          <el-button v-if="waypointsProvider" size="small" text @click="pinWaypoint(hit)">
+            {{ t('waypoint.pinSelected') }}
+          </el-button>
+          <el-button size="small" text @click="locateOnMap(hit)">
+            {{ t('locate.locateOnMap') }}
+          </el-button>
+        </div>
       </li>
     </ul>
   </el-dialog>
@@ -42,9 +50,10 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, ref, watch } from 'vue'
+import { inject, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { Loading, View } from '@element-plus/icons-vue'
+import router from '@/router'
 import { locateChunks } from '@/api/modules/knowledge'
 import type { ChunkHitVO } from '@/types/api'
 import { splitByQuery, truncate } from '@/utils/highlight'
@@ -58,6 +67,9 @@ import { getAuthContext, isAuthContextCurrent, onAuthChange } from '@/utils/auth
  * 空结果只提示、不跳转、不打开预览。
  */
 const { t } = useI18n()
+const waypointsProvider = inject<{
+  pinForFile?: (opts: { fileId: number; excerpt: string }) => void
+} | null>('aikb-waypoints-provider', null)
 
 const visible = ref(false)
 const loading = ref(false)
@@ -136,9 +148,15 @@ function segments(content: string) {
   return splitByQuery(truncate(content, 220), query.value)
 }
 
-function viewOriginal(hit: ChunkHitVO) {
+function resolveCurrentHit(hit: ChunkHitVO): Lookup | null {
   const operation = activeLookup
-  if (!operation || !current(operation) || loading.value || !operation.completed || !hits.value.includes(hit)) return
+  if (!operation || !current(operation) || loading.value || !operation.completed || !hits.value.includes(hit)) return null
+  return operation
+}
+
+function viewOriginal(hit: ChunkHitVO) {
+  const operation = resolveCurrentHit(hit)
+  if (!operation) return
   previewRef.value?.open({
     id: hit.fileId,
     fileName: hit.fileName,
@@ -146,7 +164,24 @@ function viewOriginal(hit: ChunkHitVO) {
   })
 }
 
-defineExpose({ locate })
+function pinWaypoint(hit: ChunkHitVO) {
+  if (!waypointsProvider?.pinForFile || !resolveCurrentHit(hit)) return
+  waypointsProvider.pinForFile({ fileId: hit.fileId, excerpt: hit.content })
+}
+
+function locateOnMap(hit: ChunkHitVO) {
+  if (!resolveCurrentHit(hit)) return
+  const targetId = hit.fileId
+  close()
+  void router.push({ path: '/graph', query: { focus: `f-${targetId}` } })
+}
+
+function openFile(options: { id: number; fileName?: string; locate?: { content: string; query: string } }) {
+  if (!alive || !options.id) return
+  previewRef.value?.open(options)
+}
+
+defineExpose({ locate, openFile })
 </script>
 
 <style scoped lang="scss">
@@ -212,5 +247,12 @@ defineExpose({ locate })
   background: rgba(245, 166, 35, 0.35);
   color: inherit;
   border-radius: 2px;
+}
+
+.locate-item-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: $space-1;
 }
 </style>

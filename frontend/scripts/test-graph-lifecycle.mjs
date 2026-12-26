@@ -234,6 +234,54 @@ try {
       assert.ok(s.charts[0].optionDisplays.every(d => d !== 'none'))
     } finally { await s.end() }
   })
+  await test('cross-tab auth change resets scopedGroup, activeFilter, and nodeSearch', async () => {
+    const s = fixture(), m = s.mount()
+    try {
+      await turn()
+      m.vm.scopedGroup = 1
+      m.vm.activeFilter = 'due'
+      m.vm.nodeSearch = 'Source'
+      m.vm.currentZoom = 2
+      const reload = s.hold()
+      auth.setToken('B')
+      assert.equal(m.vm.scopedGroup, null)
+      assert.equal(m.vm.activeFilter, 'all')
+      assert.equal(m.vm.nodeSearch, '')
+      assert.equal(m.vm.currentZoom, 1)
+      reload.resolve(ok(data('Account B graph')))
+      await turn()
+      assert.equal(m.vm.nodes[0].name, 'Account B graph')
+    } finally { await s.end() }
+  })
+  await test('pickSearchNode clears scopedGroup and re-renders when picking a cross-book node', async () => {
+    const s = fixture(), p = s.hold(), m = s.mount()
+    try {
+      const twoBooks = {
+        nodes: [
+          { id: 'k-1', type: 'knowledge', name: 'Book 1', group: 1, category: 'Study' },
+          { id: 'f-11', type: 'file', name: 'File 1', group: 1, status: 'SUCCESS' },
+          { id: 'k-2', type: 'knowledge', name: 'Book 2', group: 2, category: 'Work' },
+          { id: 'f-22', type: 'file', name: 'Cross Book Target', group: 2, status: 'SUCCESS' },
+        ],
+        edges: [
+          { source: 'k-1', target: 'f-11', type: 'structure', weight: 1 },
+          { source: 'k-2', target: 'f-22', type: 'structure', weight: 1 },
+        ],
+      }
+      p.resolve(ok(twoBooks)); await turn()
+      m.vm.toggleBookScope(1)
+      await turn()
+      assert.equal(m.vm.scopedGroup, 1)
+      const optionsBefore = s.charts[0].options.length
+      m.vm.nodeSearch = 'Cross Book'
+      m.vm.pickSearchNode(twoBooks.nodes[3])
+      await turn()
+      assert.equal(m.vm.scopedGroup, null)
+      assert.equal(m.vm.nodeSearch, '')
+      assert.equal(m.vm.selected?.id, 'f-22')
+      assert.equal(s.charts[0].options.length, optionsBefore + 1)
+    } finally { await s.end() }
+  })
 } finally {
   await Promise.all(Object.values(entries).map(filename => rm(filename, { force: true })))
   console.log(JSON.stringify({ total: passed + failed, passed, failed }))

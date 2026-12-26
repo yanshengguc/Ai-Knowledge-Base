@@ -27,9 +27,10 @@ $radius-lg: 16px;
 $shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.04);
 $shadow-pop: 0 6px 20px rgba(15, 23, 42, 0.08), 0 2px 6px rgba(15, 23, 42, 0.04);
 
-// ── 字体(中英混排:系统栈为主,英文/数字可用 Fira Sans) ──
+// ── 字体(中英混排:标题与引文用人文衬线体，界面正文用清晰无衬线体，数据用等宽数字) ──
 $font-family-mono: 'SF Mono', 'JetBrains Mono', Consolas, 'Courier New', monospace;
-$font-family-display: 'Segoe UI Variable Display', 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
+$font-family-serif: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'STSong', 'SimSun', Georgia, serif;
+$font-family-display: 'Noto Serif SC', 'Source Han Serif SC', 'Songti SC', 'Segoe UI Variable Display', 'PingFang SC', 'Microsoft YaHei', serif;
 $font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'PingFang SC',
   'Microsoft YaHei', sans-serif;
 $font-size-xs: 12px;

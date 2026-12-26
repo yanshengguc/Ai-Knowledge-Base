@@ -47,6 +47,9 @@ for (const [name, relative] of Object.entries(paths)) {
       ? 'const createRouter=()=>({ beforeEach(fn){ globalThis.__routerBeforeEach=fn } }); const createWebHistory=()=>({})'
       : 'const useRouter=()=>globalThis.__authFixture.router; const router=globalThis.__authRouter; const useRoute=()=>({path:"/knowledge"})'
     if (dependency === '@/stores/chat') return 'const useChatStore=()=>globalThis.__authFixture.chat'
+    if (dependency === '@/stores/jumpTrail') return 'const useJumpTrailStore=()=>({trail:[],cursor:-1,portalOpen:false,canGoBack:false,waypointVersion:0,openPortal:()=>{},closePortal:()=>{},clearTrail:()=>{},teleportToFile:()=>{},recordStop:()=>{},requestPin:()=>{},goBack:()=>{},jumpToIndex:()=>{}})'
+    if (dependency === '@/api/learning') return 'const getLearningAttemptsStatus=()=>Promise.resolve({code:200,data:true}),listDueLearningReviews=()=>Promise.resolve({code:200,data:[]})'
+    if (dependency === '@/api/modules/waypoint') return 'const listWaypoints=()=>Promise.resolve({code:200,data:[]})'
     if (dependency === '@/i18n') return 'const setLocale=()=>{}'
     if (dependency.endsWith('.vue')) return `const ${line.match(/^import\s+(\w+)/)[1]}={}`
     if (dependency === '@/router') return 'const router=globalThis.__authRouter'

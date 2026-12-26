@@ -64,7 +64,7 @@ for (const [name, relative] of Object.entries(paths)) {
     if (aliases[dependency]) return line.replace(/['"][^'"]+['"];?$/, JSON.stringify(urls[aliases[dependency]]))
     if (['vue', 'axios', 'pinia'].includes(dependency)) return line.replace(/['"][^'"]+['"];?$/, JSON.stringify(import.meta.resolve(dependency)))
     if (dependency === '@/router') return 'const router={push:p=>globalThis.__reviewSelfCheckFixture?.routes.push(p)}'
-    if (dependency === 'vue-i18n') return 'const useI18n=()=>({t:(key,params)=>params?.id!==undefined?`${key}:${params.id}`:key})'
+    if (dependency === 'vue-i18n') return 'const useI18n=()=>({t:(key,params)=>params?.id!==undefined?`${key}:${params.id}`:params&&Object.keys(params).length?`${key}:${JSON.stringify(params)}`:key})'
     if (stubComponents.has(dependency)) {
       const match = line.match(/^import\s+(\w+)/)
       return `const ${match[1]}={render:()=>null}`
@@ -191,7 +191,7 @@ try {
     ...overrides,
   })
 
-  const makeReviewItem = (id = 501) => ({
+  const makeReviewItem = (id = 501, overrides = {}) => ({
     recordId: id,
     knowledgeId: 1,
     fileId: 101,
@@ -200,6 +200,7 @@ try {
     question: `Question ${id}`,
     lastAnsweredAt: '2026-11-22T09:00:00',
     dueAt: '2026-11-23T09:00:00',
+    ...overrides,
   })
 
   async function createBaseFixture(options = {}) {
@@ -218,6 +219,7 @@ try {
       plans: new Map(),
       records: new Map(dueIds.map(id => [id, makeRecord(id)])),
       dueIds,
+      reviewOverrides: options.reviewOverrides ?? {},
       root: { type: 'root', children: [], props: {} },
       unmounted: false,
       app: null,
@@ -256,10 +258,23 @@ try {
       }
       let wire
       const recordMatch = url.match(/^\/learning\/records\/(\d+)(\/reveal)?$/)
+      const rateMatch = url.match(/^\/learning\/review\/(\d+)\/rate$/)
       if (key === 'get /learning/records/attempts/status') {
         wire = ok(true)
       } else if (key === 'get /learning/review') {
-        wire = ok(state.dueIds.map(id => makeReviewItem(id)))
+        wire = ok(state.dueIds.map(id => makeReviewItem(id, state.reviewOverrides[id] || {})))
+      } else if (rateMatch && method === 'post') {
+        const id = Number(rateMatch[1])
+        const body = typeof config.data === 'string' ? JSON.parse(config.data) : config.data
+        wire = ok({
+          recordId: id,
+          easeFactor: 2.5,
+          intervalDays: body.rating === 'easy' ? 23 : body.rating === 'good' ? 15 : body.rating === 'hard' ? 8 : 1,
+          repetitions: body.rating === 'again' ? 0 : 4,
+          lastRating: body.rating,
+          nextReviewAt: '2026-12-08T09:00:00',
+          updatedAt: '2026-11-23T09:05:00',
+        })
       } else if (recordMatch && !recordMatch[2] && method === 'get') {
         const rec = state.records.get(Number(recordMatch[1]))
         wire = rec ? ok({ ...rec }) : { code: 404, message: 'Not found', data: null }
@@ -736,6 +751,110 @@ try {
         assert.equal(t.count('get /learning/records/attempts/status'), 2, 'must re-initialize after beginAuthAttempt during loadReviews')
         assert.equal(t.review.listLoading, false)
         assert.deepEqual(t.review.reviews.map(r => r.recordId), [501], 'stale list response from previous auth generation must not commit')
+      } finally { await t.end() }
+    }
+  })
+
+  await test('12. Review.vue: SM-2 stage badge, self-rating preview & submission, and askInChat navigation work without blocking reviewNext', async () => {
+    const t = await reviewFixture({
+      dueIds: [501, 502],
+      reviewOverrides: {
+        501: { intervalDays: 7, repetitions: 3, lastRating: 'good', scheduleAvailable: true },
+        502: { scheduleAvailable: false },
+      },
+    })
+    try {
+      assert.ok(t.hasText('learning.reviewStage:{"round":3,"days":7}'), 'stage badge must render in list')
+      await t.openItem(0)
+      assert.equal(t.hasText('learning.reviewRatePrompt'), false, 'rating panel must stay hidden before answer saved')
+
+      t.review.onAnswerSaved({ id: 9, recordId: 501, requestId: 'req-1', answer: 'ans', answeredAfterReveal: false, answeredAt: '2026-11-23T09:01:00' })
+      await turn()
+      assert.ok(t.hasText('learning.reviewRatePrompt'), 'rating panel must show when savedMessage && scheduleAvailable')
+      assert.ok(t.hasText('learning.reviewRateAgain:{"days":1}'))
+      assert.ok(t.hasText('learning.reviewRateHard:{"days":8}'))
+      assert.ok(t.hasText('learning.reviewRateGood:{"days":15}'))
+      assert.ok(t.hasText('learning.reviewRateEasy:{"days":23}'))
+
+      const nextBtn = t.findButton('learning.reviewNext')
+      assert.ok(nextBtn && !nextBtn.props.disabled, 'reviewNext must stay enabled before and during self-rating')
+
+      await t.clickButton('learning.reviewRateGood')
+      assert.equal(t.count('post /learning/review/501/rate'), 1)
+      assert.equal(t.review.ratingResult?.intervalDays, 15)
+      assert.equal(t.review.selectedItem?.intervalDays, 15)
+      assert.equal(t.review.selectedItem?.repetitions, 4)
+      assert.equal(t.review.selectedItem?.lastRating, 'good')
+      assert.ok(t.hasText('learning.reviewNextScheduled:{"days":15,"date":"2026-12-08 09:00:00"}'))
+
+      await t.clickButton('learning.reviewAskChat')
+      assert.equal(t.routes.length, 1)
+      assert.equal(t.routes[0].path, '/chat')
+      assert.equal(t.routes[0].query.knowledgeId, '1')
+      assert.ok(t.routes[0].query.q.includes('Question 501'))
+    } finally { await t.end() }
+  })
+
+  await test('13. Review.vue: switching item or auth change while rateLearningReview is in-flight discards late response and resets rating state', async () => {
+    // 13a: switch item mid-rate
+    {
+      const t = await reviewFixture({
+        dueIds: [501, 502],
+        reviewOverrides: {
+          501: { intervalDays: 3, repetitions: 1, scheduleAvailable: true },
+          502: { intervalDays: 1, repetitions: 0, scheduleAvailable: true },
+        },
+      })
+      try {
+        await t.openItem(0)
+        t.review.onAnswerSaved({ id: 9, recordId: 501, requestId: 'req-1', answer: 'ans', answeredAfterReveal: false, answeredAt: '2026-11-23T09:01:00' })
+        await turn()
+
+        const heldRate = t.hold('post /learning/review/501/rate')
+        const rateBtn = t.findButton('learning.reviewRateGood')
+        const rateOp = Promise.resolve(rateBtn.props.onClick?.())
+        await turn()
+        assert.equal(t.review.ratingLoading, true)
+
+        await t.openItem(1)
+        assert.equal(t.review.selectedItem?.recordId, 502)
+        assert.equal(t.review.ratingLoading, false)
+        assert.equal(t.review.ratingResult, null)
+
+        heldRate.resolve('default')
+        await rateOp
+        await turn()
+        assert.equal(t.review.ratingResult, null, 'late rate response from old item must be discarded')
+        assert.equal(t.review.selectedItem?.intervalDays, 1, 'new item schedule must not be overwritten')
+      } finally { await t.end() }
+    }
+
+    // 13b: auth change mid-rate
+    {
+      const t = await reviewFixture({
+        dueIds: [501],
+        reviewOverrides: {
+          501: { intervalDays: 3, repetitions: 1, scheduleAvailable: true },
+        },
+      })
+      try {
+        await t.openItem(0)
+        t.review.onAnswerSaved({ id: 9, recordId: 501, requestId: 'req-1', answer: 'ans', answeredAfterReveal: false, answeredAt: '2026-11-23T09:01:00' })
+        await turn()
+
+        const heldRate = t.hold('post /learning/review/501/rate')
+        const rateBtn = t.findButton('learning.reviewRateEasy')
+        const rateOp = Promise.resolve(rateBtn.props.onClick?.())
+        await turn()
+        assert.equal(t.review.ratingLoading, true)
+
+        auth.setToken('B')
+        await turn()
+        heldRate.resolve('default')
+        await rateOp
+        await turn()
+        assert.equal(t.review.ratingLoading, false)
+        assert.equal(t.review.ratingResult, null, 'late rate response after auth change must be discarded')
       } finally { await t.end() }
     }
   })

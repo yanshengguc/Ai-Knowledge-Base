@@ -11,6 +11,7 @@
         >
           {{ fileName || t('filePreview.title') }}
         </span>
+        <slot name="header-actions" :file-id="activeFileId" :file-name="fileName" />
         <el-button
           class="fp-size-toggle"
           size="small"
@@ -47,13 +48,21 @@
     <div v-else-if="notSupported" class="fp-state">
       <el-empty :description="t('filePreview.notSupported')" />
     </div>
-    <!-- eslint-disable-next-line vue/no-v-html —— 内容经 DOMPurify 消毒(renderMarkdown) -->
-    <article v-else ref="articleRef" class="markdown-preview" v-html="renderedHtml" />
+    <div v-else class="fp-body-shell">
+      <!-- eslint-disable-next-line vue/no-v-html —— 内容经 DOMPurify 消毒(renderMarkdown) -->
+      <article ref="articleRef" class="markdown-preview" v-html="renderedHtml" />
+      <slot
+        name="side-rail"
+        :file-id="activeFileId"
+        :file-name="fileName"
+        :jump-to="jumpTo"
+      />
+    </div>
   </el-drawer>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, inject, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { isCancel } from 'axios'
 import { useI18n } from 'vue-i18n'
 import { Fold, FullScreen, Loading, WarningFilled } from '@element-plus/icons-vue'
@@ -78,10 +87,13 @@ export interface FilePreviewOpenOptions {
  * B-112 文件在线预览抽屉:树/图谱/文件列表三处入口共用。
  * 用法:const preview = ref(); preview.value.open({ id, fileName })
  */
+const props = withDefaults(defineProps<{ direct?: boolean }>(), { direct: false })
+const portalDelegate = inject<((opts: FilePreviewOpenOptions) => void) | null>('aikb-preview-portal', null)
+
 const { t } = useI18n()
 
-// 半屏/全屏由用户决定:桌面默认半屏、移动端默认全屏,偏好持久化、与大纲面板共享
-const { fullscreen, size, toggle } = useDrawerSize('min(640px, 92vw)')
+// 半屏/全屏由用户决定:桌面默认 780px(容纳正文与右侧书签轨)、移动端默认全屏,偏好持久化
+const { fullscreen, size, toggle } = useDrawerSize('min(780px, 92vw)')
 
 const visible = ref(false)
 const loading = ref(false)
@@ -146,6 +158,10 @@ const bannerSegments = computed(() =>
 
 function open(file: FilePreviewOpenOptions) {
   if (!alive) return
+  if (!props.direct && portalDelegate) {
+    portalDelegate(file)
+    return
+  }
   invalidate()
   activeFileId.value = file.id
   fileName.value = file.fileName || `#${file.id}`
@@ -290,14 +306,35 @@ function buildDomIndex(root: HTMLElement): NormalizedIndex {
   return { text: chars.join(''), map }
 }
 
+/** 清除旧定位高亮节点(修复同文档内连续点击多个跳转点时遗留旧 mark 的问题) */
+function clearHighlights(root: HTMLElement) {
+  const existing = root.querySelectorAll('mark.fp-locate-highlight')
+  existing.forEach((mark) => {
+    const parent = mark.parentNode
+    if (!parent) return
+    while (mark.firstChild) parent.insertBefore(mark.firstChild, mark)
+    parent.removeChild(mark)
+    parent.normalize()
+  })
+}
+
 /** 在已渲染的原文里定位并高亮命中片段;返回是否成功 */
 function highlightChunk(chunkText: string): boolean {
   const root = articleRef.value
   if (!root) return false
-  const needle = normalizeChunk(chunkText)
-  if (!needle) return false
+  clearHighlights(root)
   const index = buildDomIndex(root)
-  const start = index.text.indexOf(needle)
+  let needle = normalizeChunk(chunkText)
+  if (!needle) return false
+  let start = index.text.indexOf(needle)
+  if (start < 0) {
+    const trimmed = chunkText.replace(/(\.{3}|…)+\s*$/, '')
+    if (trimmed !== chunkText) {
+      needle = normalizeChunk(trimmed)
+      if (!needle) return false
+      start = index.text.indexOf(needle)
+    }
+  }
   if (start < 0) return false
   const startPoint = index.map[start]
   const endPoint = index.map[start + needle.length - 1]
@@ -320,6 +357,21 @@ function highlightChunk(chunkText: string): boolean {
   }
 }
 
+/** 同文档内即时定位(供右侧跳转点书签轨调用,不触发重新拉取 HTTP) */
+function jumpTo(locate: FilePreviewLocate): boolean {
+  if (!alive || !visible.value || loadFailed.value || notSupported.value) return false
+  if (loading.value) {
+    pendingLocate = locate
+    return true
+  }
+  locateBanner.value = false
+  locateChunkText.value = locate.content
+  locateQuery.value = locate.query
+  const ok = highlightChunk(locate.content)
+  if (!ok) locateBanner.value = true
+  return ok
+}
+
 /** 内容渲染完成后按可选 locate 入参定位;失败则降级为顶部片段展示 */
 async function applyLocate(operation: PreviewLoad) {
   if (!current(operation)) return
@@ -335,7 +387,7 @@ async function applyLocate(operation: PreviewLoad) {
   }
 }
 
-defineExpose({ open, retry })
+defineExpose({ open, retry, jumpTo, activeFileId, visible, loading, loadFailed, articleRef })
 </script>
 
 <style scoped lang="scss">
@@ -415,6 +467,24 @@ defineExpose({ open, retry })
 @keyframes fp-locate-flash {
   0%, 100% { background: rgba(37, 99, 235, 0.22); }
   50% { background: rgba(37, 99, 235, 0.55); }
+}
+
+.fp-body-shell {
+  display: flex;
+  gap: $space-4;
+  align-items: flex-start;
+  min-width: 0;
+}
+
+.fp-body-shell > .markdown-preview {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: $bp-md) {
+  .fp-body-shell {
+    flex-direction: column;
+  }
 }
 
 // 原文排版(与 B-111 渲染同源基调:表格边框/代码块/引用块/标题层级)

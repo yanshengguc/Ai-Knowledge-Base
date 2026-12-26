@@ -9,6 +9,7 @@ import type {
   KnowledgePageVO,
   KnowledgeVO,
   Result,
+  UrlImportResultVO,
 } from '@/types/api'
 
 // 知识列表用 GET /knowledge(getKnowledgeList2,Tree.vue 建树与 SaveAsNoteDialog 存笔记下拉使用)
@@ -61,8 +62,9 @@ export function uploadFile(knowledgeId: number, file: File, onProgress?: (percen
   })
 }
 
-export function chat(message: string) {
-  return request.post<unknown, Result<ChatResponse>>('/chat', { message })
+export function chat(message: string, knowledgeIds?: number[]) {
+  const body = knowledgeIds && knowledgeIds.length > 0 ? { message, knowledgeIds } : { message }
+  return request.post<unknown, Result<ChatResponse>>('/chat', body)
 }
 
 export function clearChat() {
@@ -102,4 +104,12 @@ export function createNote(
 /** Manual retry reuses stored chunks and performs embedding/upsert again. Never auto-repeat an uncertain POST. */
 export function retryFileIndex(id:number) {
   return request.post<unknown,Result<FileVO>>(`/file/${id}/retry-index`)
+}
+
+/** 网页 URL 一键抓取正文转 Markdown 并同步向量化与构建大纲 */
+export function importUrlToKnowledge(
+  knowledgeId: number,
+  data: { url: string; title?: string },
+) {
+  return request.post<unknown, Result<UrlImportResultVO>>(`/knowledge/${knowledgeId}/import-url`, data)
 }

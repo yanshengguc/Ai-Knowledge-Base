@@ -142,6 +142,31 @@ try {
     const t = fixture(), own = t.hold('A'), other = t.hold('other')
     try { const task = t.state.locate('A'); const separate = api.locateChunks('other', 3); await turn(); t.close(); own.resolve(ok([])); other.resolve(ok([hit('other')])); const result = await separate; await task; assert.equal(result.data[0].fileName, 'other.md'); assert.deepEqual(t.calls[1].body, { query: 'other', topK: 3 }); assert.equal(t.calls[1].config.signal, undefined); assert.equal(t.calls[0].config.signal?.aborted, true); await api.locateChunks('compat'); assert.deepEqual(t.calls[2].body, { query: 'compat' }); assert.equal(auth.getToken(), 'A'); assert.deepEqual(t.messages, []) } finally { await t.end() }
   })
+  await test('locateOnMap passes race guard, closes dialog, and pushes /graph?focus=f-{fileId}', async () => {
+    const t = fixture(), b = t.hold('B')
+    try {
+      await t.state.locate('A')
+      const staleHit = t.state.hits[0]
+      t.close()
+      const task = t.state.locate('B')
+      await turn()
+      // Rejected while loading or with stale hit
+      t.state.locateOnMap(staleHit)
+      assert.deepEqual(t.routes, [])
+      assert.equal(t.state.visible, true)
+
+      b.resolve(ok([hit('B')]))
+      await task
+      t.state.locateOnMap(staleHit)
+      assert.deepEqual(t.routes, [])
+      assert.equal(t.state.visible, true)
+
+      const currentHit = t.state.hits[0]
+      t.state.locateOnMap(currentHit)
+      assert.equal(t.state.visible, false, 'locateOnMap must close locate panel')
+      assert.deepEqual(t.routes, [{ path: '/graph', query: { focus: 'f-202' } }])
+    } finally { await t.end() }
+  })
   await test('splitByQuery maps Unicode case-expansion (e.g. İ -> i\\u0307) accurately without shifting indices', async () => {
     const cases = [
       ['İ hello world', 'hello', [{ text: 'İ ', hit: false }, { text: 'hello', hit: true }, { text: ' world', hit: false }]],

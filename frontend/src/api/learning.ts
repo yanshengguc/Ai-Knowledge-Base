@@ -54,6 +54,18 @@ export interface LearningRecord {
   criteria?: LearningCriterion[]
 }
 
+export type ReviewRating = 'again' | 'hard' | 'good' | 'easy'
+
+export interface LearningReviewSchedule {
+  recordId: number
+  easeFactor: number
+  intervalDays: number
+  repetitions: number
+  lastRating: ReviewRating | string | null
+  nextReviewAt: string
+  updatedAt: string
+}
+
 export interface LearningReviewItem {
   recordId: number
   knowledgeId: number
@@ -63,10 +75,18 @@ export interface LearningReviewItem {
   question: string
   lastAnsweredAt: string
   dueAt: string
+  intervalDays?: number | null
+  repetitions?: number | null
+  lastRating?: string | null
+  scheduleAvailable?: boolean
 }
 
 export function listDueLearningReviews(signal?: AbortSignal) {
   return request.get<unknown, Result<LearningReviewItem[]>>('/learning/review', { signal })
+}
+
+export function rateLearningReview(recordId: number, rating: ReviewRating) {
+  return request.post<unknown, Result<LearningReviewSchedule>>(`/learning/review/${recordId}/rate`, { rating })
 }
 
 export function getLearningRecordsStatus(signal?: AbortSignal) {
@@ -187,4 +207,63 @@ export function listLearningAttempts(id: number, signal?: AbortSignal) {
 
 export function saveLearningAttempt(id: number, submission: { requestId: string; answer: string }) {
   return request.post<unknown, Result<LearningAnswerAttempt>>(`/learning/records/${id}/attempts`, submission)
+}
+
+export type WeakChapterReason = 'due' | 'rating_again' | 'rating_hard' | 'low_ease' | 'after_reveal'
+
+export interface LearningProfileBookVO {
+  knowledgeId: number
+  title: string
+  category?: string | null
+  recordCount: number
+  answeredCount: number
+  masteredCount: number
+  dueCount: number
+  weakCount: number
+  masteryRate: number
+}
+
+export interface LearningProfileCategoryVO {
+  category: string
+  bookCount: number
+  recordCount: number
+  masteredCount: number
+  dueCount: number
+  weakCount: number
+  masteryRate: number
+}
+
+export interface LearningProfileWeakChapterVO {
+  recordId: number
+  knowledgeId: number
+  knowledgeTitle: string
+  fileId: number | null
+  fileName?: string | null
+  nodeId?: number | null
+  chapterTitle: string
+  question: string
+  reason: WeakChapterReason
+  easeFactor?: number | null
+  intervalDays?: number | null
+  lastRating?: string | null
+  dueAt?: string | null
+}
+
+export interface LearningProfileVO {
+  recordsAvailable: boolean
+  scheduleEnabled: boolean
+  totalBooks: number
+  totalRecords: number
+  answeredCount: number
+  masteredCount: number
+  dueCount: number
+  weakCount: number
+  overallMasteryRate: number
+  books: LearningProfileBookVO[]
+  categories: LearningProfileCategoryVO[]
+  weakChapters: LearningProfileWeakChapterVO[]
+}
+
+export function getLearningProfile(signal?: AbortSignal) {
+  return request.get<unknown, Result<LearningProfileVO>>('/learning/profile', { signal })
 }

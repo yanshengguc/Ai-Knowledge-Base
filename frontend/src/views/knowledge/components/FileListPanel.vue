@@ -12,9 +12,18 @@
     <template v-else>
     <div v-for="f in files" :key="f.id" class="file-row" :class="{ 'is-processing': f.status === 'PROCESSING' }">
       <span class="file-name">
-        {{ f.fileName }}
+        <button
+          v-if="f.status === 'SUCCESS'"
+          type="button"
+          class="file-name-btn"
+          @click="previewRef?.open({ id: f.id, fileName: f.fileName })"
+        >
+          {{ f.fileName }}
+        </button>
+        <span v-else>{{ f.fileName }}</span>
         <!-- AI 来源标记:自增强循环防线——检索命中时可分辨内容出处 -->
         <el-tag v-if="isAiSourced(f)" size="small" type="warning" effect="plain" class="ai-tag">AI</el-tag>
+        <el-tag v-else-if="isWebSourced(f)" size="small" type="info" effect="plain" class="web-tag">WEB</el-tag>
       </span>
       <div class="file-right">
         <!-- FAILED 时悬浮显示后端落库的失败原因(如:扫描件无文字层) -->
@@ -39,7 +48,7 @@
             size="small"
             :icon="List"
             :aria-label="t('outline.entry')"
-            @click="outlineRef?.open({ id: f.id, fileName: f.fileName })"
+            @click="outlineRef?.open({ id: f.id, fileName: f.fileName, knowledgeId: props.knowledgeId ?? f.knowledgeId })"
           >{{ t('outline.entry') }}</el-button>
         </Tip>
         <!-- B-112 在线预览:md 直接看原文,pdf/docx 后端不返回内容由抽屉提示不支持 -->
@@ -125,6 +134,11 @@ function isMarkdownFile(f: FileVO) {
 // AI 来源:后端把来源编码进 fileType(text/markdown;source=ai-chat)
 function isAiSourced(f: FileVO) {
   return !!f.fileType && f.fileType.includes('source=ai-chat')
+}
+
+// 网页导入来源:后端把来源编码进 fileType(text/markdown;source=web-import)
+function isWebSourced(f: FileVO) {
+  return !!f.fileType && f.fileType.includes('source=web-import')
 }
 
 let alive = true
@@ -250,8 +264,33 @@ async function onDeleteFile(f: FileVO) {
     margin-right: 0;
     flex: 1;
 
-    .ai-tag {
+    .ai-tag,
+    .web-tag {
       margin-left: $space-1;
+    }
+
+    .file-name-btn {
+      border: 0;
+      padding: 0;
+      background: transparent;
+      color: inherit;
+      font: inherit;
+      line-height: inherit;
+      text-align: left;
+      overflow-wrap: anywhere;
+      cursor: pointer;
+      transition: color $transition-fast;
+
+      &:hover {
+        color: $color-primary;
+        text-decoration: underline;
+      }
+
+      &:focus-visible {
+        outline: 2px solid $color-primary;
+        outline-offset: 2px;
+        border-radius: 2px;
+      }
     }
   }
 

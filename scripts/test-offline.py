@@ -22,7 +22,7 @@ EXCLUDED_GROUPS = "integration,e2e,maintenance"
 # Reviewed through 2026-10-08: local fixtures/Mockito/standalone MVC, no full Boot context.
 OFFLINE_TESTS = (
     "AdminServiceTest", "AdminUserPaginationTest", "BackendInputBoundaryAndConcurrencyTest", "FileAccessControlTest",
-    "AgentCancellationTest", "ChatAndRetrievalAuthGuardTest", "ChatCancellationTest", "ChatRunControllerTest", "ChatRunRegistryTest",
+    "AgentCancellationTest", "ChatAndRetrievalAuthGuardTest", "ChatCancellationTest", "ChatKnowledgeCatalogTest", "ChatRunControllerTest", "ChatRunRegistryTest", "ChatScopeAndInlineCitationTest",
     "ChunkServiceSaveTest",
     "FileContentTest", "FileDeleteGuardTest", "FileSearchRankingTest", "FileSearchServiceIsolationTest",
     "FileServiceImplTest", "FileUploadBoundaryTest", "DocumentNoteOutlineTest", "GraphServiceTest",
@@ -33,17 +33,18 @@ OFFLINE_TESTS = (
     "KnowledgeDeleteCascadeTest", "KnowledgeDtoValidationContractTest",
     "LearningRecordControllerTest", "LearningRecordServiceTest",
     "LearningAttemptControllerTest", "LearningAttemptServiceTest",
-    "LearningReviewServiceTest", "LearningCriteriaServiceTest",
+    "LearningReviewScheduleServiceTest", "LearningReviewServiceTest", "LearningCriteriaServiceTest",
     "LearningFeedbackProtocolTest", "LearningFeedbackServiceTest", "LearningFeedbackControllerTest",
     "LearningFeedbackHistoryServiceTest", "LearningFeedbackHistoryControllerTest",
+    "LearningProfileControllerTest", "LearningProfileServiceTest",
     "LearningSelfCheckControllerTest", "LearningSelfCheckServiceTest",
     "ListPaginationTest", "LongTermMemoryServiceImplTest", "DurableMemoryServiceTest", "MemoryControllerTest",
-    "MarkdownOutlineParserTest", "OutlineIndexServiceTest", "OutlineRebuildSafetyTest", "OwnershipUserIdIsolationTest", "ParserFactoryTest",
-    "PdfParserTest", "PromptServiceImplTest", "RateLimitServiceTest",
+    "MarkdownOutlineParserTest", "OutlineIndexServiceTest", "OutlineRebuildSafetyTest", "OwnershipUserIdIsolationTest", "ParentChildAndAgentStreamTest", "ParserFactoryTest",
+    "PdfParserTest", "PromptServiceImplTest", "QueryRewriteAndMetaTest", "RateLimitServiceTest",
     "RerankScoreFilterTest", "RetrievalLocateContractTest", "RetrievalServiceImplTest", "RetrievalCacheVisibilityTest",
     "RetrievalServiceTreeBoostTest", "SimpleTextSplitterTest",
     "StructureAwareSplitterTest", "TokenCostCalculationTest", "TokenUsageServiceAndMapperTest", "ToolAuthLockoutAndReadGuardTest", "ToolLlmMcpAndControllerGuardTest", "ToolRegistryImplTest",
-    "ToolTraceSummarizerTest", "UploadGenerationAndOutlineGuardTest", "UserServiceLoginValidationTest", "VectorInitializationTest", "VectorRetrievalDegradationTest", "VectorStoreDeleteRetryTest",
+    "ToolTraceSummarizerTest", "UploadGenerationAndOutlineGuardTest", "UrlImportServiceTest", "UserServiceLoginValidationTest", "VectorInitializationTest", "VectorRetrievalDegradationTest", "VectorStoreDeleteRetryTest", "WaypointServiceTest", "WebSearchToolTest",
 )
 
 

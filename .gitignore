@@ -44,3 +44,7 @@ docs/HANDOVER-2026-08-14.md
 ### Python 字节码缓存 ###
 __pycache__/
 *.py[cod]
+
+### 评测临时输出 ###
+eval-results/
+*.eval.json

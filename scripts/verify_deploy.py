@@ -9,12 +9,12 @@ import urllib.request
 import urllib.error
 
 import os
-BASE = os.environ.get("DEPLOY_BASE", "http://localhost:8080/api")
+BASE = os.environ.get("DEPLOY_BASE", "http://localhost:8080/api").rstrip("/")
+BASE_ROOT = BASE[:-4] if BASE.endswith("/api") else BASE
 RESULTS = []
 
 
-def req(method, path, body=None, token=None, timeout=30):
-    url = BASE + path
+def req_url(method, url, body=None, token=None, timeout=30):
     data = json.dumps(body).encode() if body is not None else None
     r = urllib.request.Request(url, data=data, method=method)
     r.add_header("Content-Type", "application/json")
@@ -32,6 +32,12 @@ def req(method, path, body=None, token=None, timeout=30):
             return e.code, json.loads(e.read().decode())
         except Exception:
             return e.code, {}
+    except urllib.error.URLError as e:
+        return 0, {"error": str(e.reason)}
+
+
+def req(method, path, body=None, token=None, timeout=30):
+    return req_url(method, BASE + path, body=body, token=token, timeout=timeout)
 
 
 def check(name, ok, detail=""):
@@ -46,6 +52,11 @@ def summary():
 
 
 ts = int(time.time())
+
+# 0. Actuator 健康检查
+code, r = req_url("GET", BASE_ROOT + "/actuator/health")
+health_status = r.get("status") if isinstance(r, dict) else None
+check("Actuator 健康检查", code == 200 and health_status == "UP", f"(HTTP {code}, status={health_status})")
 
 # 1. 匿名访问被拒
 code, _ = req("GET", "/knowledge")

@@ -1,0 +1,286 @@
+{
+  "schemaVersion": 1,
+  "description": "Round 78B multi-turn follow-up coreference resolution eval cases bound to existing documents in src/test/resources/eval/retrieval-cases.json.",
+  "cases": [
+    {
+      "id": "f_001",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "什么是缓存击穿？"
+        },
+        {
+          "role": "assistant",
+          "content": "某个热点 key 过期瞬间，大量并发请求同时回源压垮数据库。"
+        }
+      ],
+      "query": "它用什么锁来重建，还有哪种逻辑策略？",
+      "rewrittenQuery": "Redis 缓存击穿用互斥锁重建和逻辑过期策略分别怎么处理？",
+      "expectDocs": [
+        "doc_redis"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_redis",
+          "any": [
+            "互斥锁重建",
+            "逻辑过期策略"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_002",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "线上接口出现毛刺，jstat 看 Young GC 频率正常。"
+        },
+        {
+          "role": "assistant",
+          "content": "这种情况需要排查是否卡在 JVM 内部停顿机制上。"
+        }
+      ],
+      "query": "上述案例三是怎么定位到安全点等待过长的？",
+      "rewrittenQuery": "JVM 调优线上接口毛刺案例中如何用 arthas trace 定位 Safepoint 安全点等待过长？",
+      "expectDocs": [
+        "doc_jvm_tuning"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_jvm_tuning",
+          "any": [
+            "Safepoint",
+            "arthas trace"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_003",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "MySQL 二级索引查非覆盖列为什么慢？"
+        },
+        {
+          "role": "assistant",
+          "content": "因为二级索引叶子节点存的是主键值，查询非覆盖列需要回表。"
+        }
+      ],
+      "query": "前面提到的深分页大偏移场景应该怎么优化？",
+      "rewrittenQuery": "MySQL 深分页 limit 100000,10 如何先用覆盖索引查 id 再回表优化？",
+      "expectDocs": [
+        "doc_mysql"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_mysql",
+          "any": [
+            "深分页优化",
+            "limit 100000,10"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_004",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "Kubernetes 控制平面的 etcd 有什么作用？"
+        },
+        {
+          "role": "assistant",
+          "content": "etcd 存储集群全部状态，是集群的核心状态存储。"
+        }
+      ],
+      "query": "它用什么协议保证一致性，三节点最多容忍几台故障？",
+      "rewrittenQuery": "Kubernetes 控制平面的 etcd 使用什么一致性协议，三节点集群 quorum 最多容忍几台故障？",
+      "expectDocs": [
+        "doc_k8s_manual"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_k8s_manual",
+          "any": [
+            "Raft 协议",
+            "三节点集群最多容忍一台故障"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_005",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "为什么配置了 NetworkPolicy 之后规则有时不生效？"
+        },
+        {
+          "role": "assistant",
+          "content": "NetworkPolicy 生效依赖底层 CNI 网络插件的支持。"
+        }
+      ],
+      "query": "前面说的哪些 CNI 插件支持这个策略，Flannel 行不行？",
+      "rewrittenQuery": "Kubernetes NetworkPolicy 需要哪些 CNI 插件支持，Flannel、Calico 和 Cilium 分别支持吗？",
+      "expectDocs": [
+        "doc_k8s_manual"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_k8s_manual",
+          "any": [
+            "Flannel 不支持",
+            "Calico 与 Cilium 支持"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_006",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "前端 Nginx 反向代理 /api 到后端时打字机效果卡住了。"
+        },
+        {
+          "role": "assistant",
+          "content": "这是流式响应被代理层缓冲导致的常见现象。"
+        }
+      ],
+      "query": "上述 SSE 流式响应场景在 Nginx 中要关闭哪个配置才能恢复打字机效果？",
+      "rewrittenQuery": "Docker 前端 Nginx 反向代理 SSE 流式响应场景为什么要关闭 proxy_buffering？",
+      "expectDocs": [
+        "doc_docker"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_docker",
+          "any": [
+            "proxy_buffering",
+            "SSE 流式响应"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_007",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "TCP 断开连接需要经过四次挥手。"
+        },
+        {
+          "role": "assistant",
+          "content": "连接关闭需要双方各自确认 FIN 与 ACK。"
+        }
+      ],
+      "query": "它之后会进入什么状态，为什么还要等待 2MSL？",
+      "rewrittenQuery": "TCP 四次挥手断开连接后主动关闭方进入 TIME_WAIT 状态为什么要等待 2MSL？",
+      "expectDocs": [
+        "doc_network"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_network",
+          "any": [
+            "TIME_WAIT",
+            "2MSL"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_008",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "Kafka 消息的顺序性是如何保障的？"
+        },
+        {
+          "role": "assistant",
+          "content": "Kafka 只在单个分区内保证有序，跨分区不保证顺序。"
+        }
+      ],
+      "query": "再说说同一个消费者组内分区消费规则，以及按什么选分区键保证有序？",
+      "rewrittenQuery": "Kafka 同一个消费者组内分区消费规则是什么，按什么选分区键才能保证同一业务实体消息有序？",
+      "expectDocs": [
+        "doc_pdf_kafka"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_pdf_kafka",
+          "any": [
+            "同一个消费者组内",
+            "按业务主键选分区键"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_009",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "Elasticsearch 写入数据时为什么不是立刻就能搜到？"
+        },
+        {
+          "role": "assistant",
+          "content": "写入先进入内存缓冲并写 translog，再生成不可变的 segment。"
+        }
+      ],
+      "query": "继续展开说说它的 refresh 和后台 merge 是怎么工作的？",
+      "rewrittenQuery": "Elasticsearch 写入时 translog、refresh 生成不可变 segment 以及后台 merge 合并段是如何工作的？",
+      "expectDocs": [
+        "doc_pdf_es"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_pdf_es",
+          "any": [
+            "translog",
+            "segment 一旦生成就不再修改"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "f_010",
+      "task": "followup",
+      "history": [
+        {
+          "role": "user",
+          "content": "领域驱动设计里上下文之间怎么协作而不互相污染？"
+        },
+        {
+          "role": "assistant",
+          "content": "可以通过上下文映射模式，例如用防腐层隔离外部模型。"
+        }
+      ],
+      "query": "前者和后者之外，具体怎么区分实体与值对象，聚合根管什么？",
+      "rewrittenQuery": "领域驱动设计中防腐层如何隔离外部模型，聚合根、实体和值对象如何区分？",
+      "expectDocs": [
+        "doc_pdf_ddd"
+      ],
+      "expectChunks": [
+        {
+          "doc": "doc_pdf_ddd",
+          "any": [
+            "防腐层",
+            "聚合根"
+          ]
+        }
+      ]
+    }
+  ]
+}

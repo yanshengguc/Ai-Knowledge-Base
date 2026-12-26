@@ -1,0 +1,13 @@
+.git/
+target/
+frontend/node_modules/
+frontend/dist/
+src/main/resources/application-local.properties
+.env
+.env.*
+!.env.example
+eval-results/
+**/__pycache__/
+*.py[cod]
+docs/plans/
+*.log

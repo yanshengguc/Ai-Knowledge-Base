@@ -15,4 +15,6 @@ java -classpath "$MH/boot/plexus-classworlds-2.11.0.jar" \
   -Dclassworlds.conf="$MH/bin/m2.conf" \
   -Dmaven.home="$MH" \
   -Dmaven.multiModuleProjectDirectory="$(pwd)" \
-  org.codehaus.plexus.classworlds.launcher.Launcher spring-boot:run -Dspring-boot.run.profiles=local
+  org.codehaus.plexus.classworlds.launcher.Launcher spring-boot:run \
+  -Dspring-boot.run.profiles=local \
+  -Dspring-boot.run.arguments="--spring.config.additional-location=optional:file:src/main/resources/"
